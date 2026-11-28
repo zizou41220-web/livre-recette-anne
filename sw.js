@@ -1,9 +1,9 @@
-const CACHE_NAME = 'recettes-anne-v1';
+const CACHE_NAME = 'recettes-anne-v15';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './style.css',
-  './app.js',
+  './style.css?v=15',
+  './app.js?v=15',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
@@ -31,20 +31,22 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
 
   // Network-first for Supabase or external APIs
-  if (url.origin.includes('supabase.co') || url.origin.includes('jsdelivr.net') || url.origin.includes('cdnjs.cloudflare.com') || url.origin.includes('googleapis.com')) {
+  if (url.origin.includes('supabase.co') || url.origin.includes('jsdelivr.net') || url.origin.includes('cdnjs.cloudflare.com') || url.origin.includes('googleapis.com') || url.pathname.startsWith('/api/')) {
     event.respondWith(
       fetch(event.request).catch(() => caches.match(event.request))
     );
     return;
   }
 
-  // Stale-while-revalidate for local assets
+  // Network-first with cache fallback for local assets (ensures fresh updates when online, offline support when disconnected)
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      const fetchPromise = fetch(event.request).then((networkResponse) => {
+    fetch(event.request)
+      .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
@@ -52,9 +54,7 @@ self.addEventListener('fetch', (event) => {
           });
         }
         return networkResponse;
-      }).catch(() => cachedResponse);
-
-      return cachedResponse || fetchPromise;
-    })
+      })
+      .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });

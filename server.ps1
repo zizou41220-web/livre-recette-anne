@@ -1,8 +1,27 @@
 $port = 8080
+
+# Detection automatique de l'adresse IP Wi-Fi / LAN du PC
+$localIp = (
+    Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
+    Select-Object -First 1 -ExpandProperty IPAddress
+)
+if (-not $localIp) {
+    $localIp = "192.168.1.15"
+}
+
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://localhost:$port/")
-$listener.Start()
-Write-Host "Serveur local demarre sur http://localhost:$port/"
+try {
+    $listener.Prefixes.Add("http://${localIp}:$port/")
+    $listener.Start()
+    Write-Host "Serveur local demarre sur http://localhost:$port/ et http://${localIp}:$port/"
+} catch {
+    $listener = New-Object System.Net.HttpListener
+    $listener.Prefixes.Add("http://localhost:$port/")
+    $listener.Start()
+    Write-Host "Serveur local demarre sur http://localhost:$port/"
+}
 
 $mimeTypes = @{
     ".html" = "text/html; charset=utf-8"
@@ -25,6 +44,16 @@ try {
             $response = $context.Response
 
             $urlPath = $request.Url.LocalPath
+            if ($urlPath -eq "/api/local-ip") {
+                $response.ContentType = "application/json; charset=utf-8"
+                $response.AddHeader("Access-Control-Allow-Origin", "*")
+                $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes("{`"ip`":`"$localIp`",`"url`":`"http://${localIp}:$port/`"}")
+                $response.ContentLength64 = $jsonBytes.Length
+                $response.OutputStream.Write($jsonBytes, 0, $jsonBytes.Length)
+                $response.Close()
+                continue
+            }
+
             if ($urlPath -eq "/" -or $urlPath -eq "") {
                 $urlPath = "/index.html"
             }

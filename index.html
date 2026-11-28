@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=7">
+    <link rel="stylesheet" href="style.css?v=15">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -39,6 +39,10 @@
 
             <!-- Top Actions -->
             <div class="header-actions">
+                <button id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
+                    <i class="fa-solid fa-cart-shopping"></i>
+                    <span>Courses (<span id="groceryCountBadge">0</span>)</span>
+                </button>
                 <button id="openScannerBtn" class="btn scan-btn" title="Prendre une photo et rédiger ou scanner">
                     <i class="fa-solid fa-camera"></i>
                     <span>Scanner / Photo</span>
@@ -78,6 +82,10 @@
                         <option value="boisson">🍹 Boisson</option>
                     </select>
 
+                    <button id="filterFavOnlyBtn" class="filter-chip" title="Afficher uniquement les recettes favorites (Coup de cœur)">
+                        <i class="fa-solid fa-heart" style="color: #f43f5e;"></i> Favoris (<span id="favFilterCount">0</span>)
+                    </button>
+
                     <button id="filterScanOnlyBtn" class="filter-chip" title="Afficher uniquement les scans et recettes manuscrites">
                         <i class="fa-solid fa-file-pen"></i> Scans manuscrits
                     </button>
@@ -88,9 +96,14 @@
         <!-- Stats / Recipe count badge -->
         <div class="status-bar">
             <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
-            <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
-                <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
-            </span>
+            <div style="display: flex; align-items: center; gap: 0.75rem;">
+                <span class="app-version-badge" title="Version actuelle de l'application">
+                    <i class="fa-solid fa-code-branch"></i> v15 Pro
+                </span>
+                <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
+                    <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
+                </span>
+            </div>
         </div>
 
         <!-- Recipes Grid -->
@@ -105,6 +118,14 @@
             <i class="fa-solid fa-utensils"></i>
             <span>Recettes</span>
         </button>
+        <button id="mobFavBtn" class="mob-nav-item" title="Favoris">
+            <i class="fa-solid fa-heart"></i>
+            <span>Favoris</span>
+        </button>
+        <button id="mobGroceryBtn" class="mob-nav-item" title="Liste de courses">
+            <i class="fa-solid fa-cart-shopping"></i>
+            <span>Courses</span>
+        </button>
         <button id="mobScanBtn" class="mob-nav-item highlight" title="Scanner ou Photographier une recette">
             <i class="fa-solid fa-camera"></i>
             <span>Scanner</span>
@@ -113,9 +134,9 @@
             <i class="fa-solid fa-plus-circle"></i>
             <span>Ajouter</span>
         </button>
-        <button id="mobDeviceBtn" class="mob-nav-item" title="Utiliser sur Smartphone & PC">
-            <i class="fa-solid fa-qrcode"></i>
-            <span>Partage</span>
+        <button id="mobAiBtn" class="mob-nav-item" title="État de l'IA Google Gemini (Sync Smartphone)">
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <span id="mobAiBadgeText">IA Prête</span>
         </button>
     </nav>
 
@@ -280,6 +301,17 @@
                     <h2 id="viewModalTitle">Titre de la recette</h2>
                 </div>
                 <div class="view-header-actions">
+                    <button id="viewCookModeBtn" class="btn primary-btn mini-btn" title="Lancer le Mode Cuisine plein écran (anti-veille)">
+                        <i class="fa-solid fa-fire-burner"></i>
+                        <span>Cuisiner</span>
+                    </button>
+                    <button id="viewAddGroceryBtn" class="btn ghost-btn mini-btn" title="Ajouter les ingrédients à la liste de courses">
+                        <i class="fa-solid fa-cart-plus"></i>
+                        <span>+ Courses</span>
+                    </button>
+                    <button id="viewFavBtn" class="btn icon-btn" title="Ajouter/Retirer des favoris">
+                        <i class="fa-regular fa-heart"></i>
+                    </button>
                     <button id="viewPrintBtn" class="btn icon-btn" title="Imprimer cette recette">
                         <i class="fa-solid fa-print"></i>
                     </button>
@@ -345,8 +377,8 @@
                     <button type="button" class="tab-btn active" data-tab="text-tab">
                         <i class="fa-solid fa-align-left"></i> Ingrédients & Préparation
                     </button>
-                    <button type="button" class="tab-btn" data-tab="image-tab">
-                        <i class="fa-solid fa-camera"></i> Photo / Scan
+                    <button type="button" class="tab-btn" data-tab="image-tab" id="imageTabBtn">
+                        <i class="fa-solid fa-camera"></i> <span id="imageTabBtnLabel">Photo / Scan</span>
                     </button>
                     <button type="button" class="tab-btn" data-tab="url-tab">
                         <i class="fa-solid fa-link"></i> Lien URL
@@ -372,6 +404,7 @@ PRÉPARATION :
 
                 <!-- Onglet 2 : Photo / Scan -->
                 <div class="tab-content" id="image-tab">
+                    <div id="imagePreview" class="image-preview"></div>
                     <div class="image-tab-options">
                         <button type="button" id="launchScannerFromFormBtn" class="btn scan-btn" style="width: 100%; justify-content: center;">
                             <i class="fa-solid fa-camera"></i> Ouvrir le Studio Photo & Scanner
@@ -379,14 +412,37 @@ PRÉPARATION :
                         <div class="or-separator"><span>OU importer un fichier</span></div>
                         <input type="file" id="recipeImage" accept="image/*">
                     </div>
-                    <div id="imagePreview" class="image-preview"></div>
                 </div>
 
                 <!-- Onglet 3 : Lien web -->
                 <div class="tab-content" id="url-tab">
-                    <label for="recipeUrl">Lien vers la recette sur internet :</label>
-                    <input type="url" id="recipeUrl" placeholder="https://www.marmiton.org/recettes/...">
-                    <small style="color: var(--text-muted); margin-top: 0.25rem; display: block;">Vous pourrez cliquer sur ce lien pour consulter le site original.</small>
+                    <label for="recipeUrl">Lien vers la recette sur internet (Marmiton, 750g, CuisineAZ, Chefclub, etc.) :</label>
+                    <div class="url-input-group">
+                        <input type="text" inputmode="url" id="recipeUrl" placeholder="https://www.marmiton.org/recettes/recette_...">
+                        <button type="button" id="importFromUrlBtn" class="btn primary-btn mini-btn url-import-btn" title="Importer automatiquement le titre, les ingrédients, la préparation et la photo">
+                            <i class="fa-solid fa-cloud-arrow-down"></i>
+                            <span>Importer la recette</span>
+                        </button>
+                    </div>
+
+                    <!-- Sélecteur de portions par personne pour l'import -->
+                    <div class="url-portions-selector" style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); border: 1px solid var(--glass-border); padding: 0.6rem 0.9rem; border-radius: var(--radius-sm); margin: 0.75rem 0 0.25rem 0; flex-wrap: wrap; gap: 0.5rem;">
+                        <span style="font-size: 0.88rem; color: var(--text-muted);"><i class="fa-solid fa-users" style="color: #fda4af;"></i> Nombre de personnes souhaité :</span>
+                        <div style="display: flex; align-items: center; gap: 0.5rem;">
+                            <button type="button" id="importPortionMinusBtn" class="btn icon-btn mini-btn" title="Moins de personnes">-</button>
+                            <span id="importPortionsDisplay" style="font-weight: 700; color: #fda4af; min-width: 65px; text-align: center;">4 pers.</span>
+                            <button type="button" id="importPortionPlusBtn" class="btn icon-btn mini-btn" title="Plus de personnes">+</button>
+                            <input type="hidden" id="importPortionsInput" value="4">
+                        </div>
+                    </div>
+
+                    <div id="urlImportStatus" class="url-import-status hidden">
+                        <i class="fa-solid fa-spinner fa-spin"></i>
+                        <span id="urlImportStatusText">Analyse et extraction de la recette en cours...</span>
+                    </div>
+                    <small style="color: var(--text-muted); margin-top: 0.25rem; display: block;">
+                        <i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> <strong>Magique :</strong> Cliquez sur « Importer » pour remplir automatiquement tous les ingrédients ajustés par personne, les étapes et la photo du plat !
+                    </small>
                 </div>
 
                 <button type="submit" class="btn primary-btn submit-btn">
@@ -418,11 +474,11 @@ PRÉPARATION :
                 <h3>Scanner avec l'appareil photo de votre smartphone :</h3>
                 
                 <div class="url-mode-selector" style="display: flex; gap: 0.5rem; justify-content: center; margin-bottom: 1rem; flex-wrap: wrap;">
-                    <button type="button" id="useWifiIpBtn" class="btn filter-chip active" style="font-size: 0.85rem;">
-                        <i class="fa-solid fa-wifi"></i> Même Wi-Fi maison (192.168.1.15)
+                    <button type="button" id="useOnlineUrlBtn" class="btn filter-chip active" style="font-size: 0.85rem;">
+                        <i class="fa-solid fa-globe"></i> En ligne GitHub Pages (Partout & 4G)
                     </button>
-                    <button type="button" id="useOnlineUrlBtn" class="btn filter-chip" style="font-size: 0.85rem;">
-                        <i class="fa-solid fa-globe"></i> En ligne (Partout & 4G)
+                    <button type="button" id="useWifiIpBtn" class="btn filter-chip" style="font-size: 0.85rem;">
+                        <i class="fa-solid fa-wifi"></i> Wi-Fi local (Serveur PC)
                     </button>
                 </div>
 
@@ -433,19 +489,19 @@ PRÉPARATION :
                 <div style="max-width: 460px; margin: 0.75rem auto 0;">
                     <label for="customPhoneUrlInput" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Adresse ouverte par le QR code :</label>
                     <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="customPhoneUrlInput" style="flex: 1; font-size: 0.85rem; padding: 0.5rem 0.75rem;" placeholder="http://192.168.1.15:8080/">
+                        <input type="text" id="customPhoneUrlInput" style="flex: 1; font-size: 0.85rem; padding: 0.5rem 0.75rem;" placeholder="https://zizou41220-web.github.io/livre-recette-anne/">
                         <button id="copyUrlBtn" class="btn ghost-btn mini-btn" title="Copier l'adresse">
                             <i class="fa-regular fa-copy"></i> Copier
                         </button>
                     </div>
                 </div>
 
-                <!-- Note d'aide anti-404 -->
-                <div style="background: rgba(244, 63, 94, 0.1); border: 1px solid rgba(244, 63, 94, 0.25); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin-top: 1rem; text-align: left; font-size: 0.82rem; line-height: 1.5;">
-                    <strong style="color: #fda4af;"><i class="fa-solid fa-circle-question"></i> Vous avez eu une erreur 404 lors du scan ?</strong>
+                <!-- Note d'aide -->
+                <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin-top: 1rem; text-align: left; font-size: 0.82rem; line-height: 1.5;">
+                    <strong style="color: #6ee7b7;"><i class="fa-solid fa-circle-info"></i> Quel mode choisir ?</strong>
                     <ul style="padding-left: 1.25rem; margin-top: 0.35rem; color: var(--text-muted);">
-                        <li><strong>Sur le Wi-Fi de la maison :</strong> Sélectionnez le bouton <em>« Même Wi-Fi maison »</em> ci-dessus. Votre smartphone doit être connecté à la même box Wi-Fi que le PC.</li>
-                        <li><strong>Pour l'utiliser partout (en courses, chez des amis, PC éteint) :</strong> Déposez simplement le dossier du site en 30 secondes sur <strong><a href="https://app.netlify.com/drop" target="_blank" style="color: #f43f5e; text-decoration: underline;">Netlify Drop</a></strong> pour obtenir une adresse web HTTPS gratuite permanente !</li>
+                        <li><strong>En ligne GitHub Pages (Recommandé) :</strong> Fonctionne partout (Wi-Fi, 4G/5G, en courses, même lorsque votre PC est éteint) via <a href="https://zizou41220-web.github.io/livre-recette-anne/" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">zizou41220-web.github.io/livre-recette-anne</a>.</li>
+                        <li><strong>Wi-Fi local :</strong> Utilise le serveur local lancé sur votre PC (votre smartphone doit être sur le même réseau Wi-Fi).</li>
                     </ul>
                 </div>
             </div>
@@ -495,7 +551,7 @@ PRÉPARATION :
         <div class="modal-content glass-panel ai-modal-content">
             <span class="close-btn ai-close-btn">&times;</span>
             <h2 id="aiModalTitle"><i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> Intelligence Artificielle Google Gemini</h2>
-            <p class="modal-desc">Pour déchiffrer avec une précision chirurgicale les recettes manuscrites de famille (cursive, stylos bille, papier jauni), l'application utilise les modèles de vision <strong>Google Gemini 2.0 & 1.5 Flash</strong>.</p>
+            <p class="modal-desc">Pour déchiffrer avec une précision chirurgicale les recettes manuscrites de famille (cursive, stylos bille, papier jauni), l'application utilise les modèles de vision <strong>Google Gemini 2.5 & 2.0 Flash</strong>.</p>
 
             <div class="ai-guide-box">
                 <div class="ai-guide-step">
@@ -543,6 +599,128 @@ PRÉPARATION :
         </div>
     </div>
 
+    <!-- ============================================== -->
+    <!-- MODAL 6 : LISTE DE COURSES                     -->
+    <!-- ============================================== -->
+    <div id="groceryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="groceryModalTitle">
+        <div class="modal-content glass-panel grocery-modal-content">
+            <span class="close-btn grocery-close-btn">&times;</span>
+            <div class="grocery-header-bar">
+                <h2 id="groceryModalTitle"><i class="fa-solid fa-cart-shopping" style="color: #fda4af;"></i> Ma Liste de Courses</h2>
+                <div class="grocery-actions-top">
+                    <button type="button" id="shareGroceryBtn" class="btn ghost-btn mini-btn" title="Partager la liste via WhatsApp, SMS...">
+                        <i class="fa-solid fa-share-nodes"></i> Partager
+                    </button>
+                    <button type="button" id="clearCheckedGroceryBtn" class="btn ghost-btn mini-btn" title="Supprimer les articles cochés">
+                        <i class="fa-solid fa-broom"></i> Nettoyer
+                    </button>
+                    <button type="button" id="clearAllGroceryBtn" class="btn ghost-btn mini-btn" title="Vider toute la liste" style="color: #f43f5e;">
+                        <i class="fa-solid fa-trash"></i> Vider
+                    </button>
+                </div>
+            </div>
+
+            <!-- Formulaire ajout rapide article -->
+            <form id="quickAddGroceryForm" class="quick-grocery-form">
+                <input type="text" id="quickGroceryInput" placeholder="Ajouter un article (ex: 1 kg de carottes, beurre, café)..." required>
+                <button type="submit" class="btn primary-btn mini-btn">
+                    <i class="fa-solid fa-plus"></i> Ajouter
+                </button>
+            </form>
+
+            <div id="groceryEmptyState" class="grocery-empty-state">
+                <i class="fa-solid fa-basket-shopping"></i>
+                <p>Votre liste de courses est vide pour le moment.</p>
+                <small>Ouvrez une recette et cliquez sur « + Courses » ou ajoutez des articles ci-dessus !</small>
+            </div>
+
+            <ul id="groceryListItems" class="grocery-list-items">
+                <!-- Injected via app.js -->
+            </ul>
+        </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 7 : MODE CUISINE PLEIN ÉCRAN (CUISTOT)   -->
+    <!-- ============================================== -->
+    <div id="cookModeOverlay" class="cook-mode-overlay hidden" role="dialog" aria-modal="true">
+        <div class="cook-mode-container">
+            <!-- Top Bar -->
+            <div class="cook-top-bar">
+                <div class="cook-recipe-info">
+                    <span class="cook-badge"><i class="fa-solid fa-fire-burner"></i> Mode Cuisine</span>
+                    <span id="wakeLockStatus" class="wake-lock-pill" title="Maintient votre écran allumé pendant que vous cuisinez">
+                        <i class="fa-solid fa-sun"></i> Écran éveillé
+                    </span>
+                    <h2 id="cookRecipeTitle">Titre de la recette</h2>
+                </div>
+                <div class="cook-top-actions">
+                    <button type="button" id="cookTimerToggleBtn" class="btn ghost-btn mini-btn" title="Afficher/Masquer le minuteur">
+                        <i class="fa-solid fa-stopwatch"></i> Minuteur
+                    </button>
+                    <button type="button" id="exitCookModeBtn" class="btn ghost-btn mini-btn" title="Quitter le Mode Cuisine">
+                        <i class="fa-solid fa-xmark"></i> Quitter
+                    </button>
+                </div>
+            </div>
+
+            <!-- Minuteur Cuisine flottant/rétractable -->
+            <div id="cookTimerWidget" class="cook-timer-widget hidden">
+                <div class="timer-display-group">
+                    <span id="cookTimerDisplay" class="timer-digits">05:00</span>
+                    <div class="timer-quick-presets">
+                        <button type="button" class="timer-preset-btn" data-minutes="1">+1m</button>
+                        <button type="button" class="timer-preset-btn" data-minutes="3">+3m</button>
+                        <button type="button" class="timer-preset-btn" data-minutes="5">+5m</button>
+                        <button type="button" class="timer-preset-btn" data-minutes="10">+10m</button>
+                    </div>
+                </div>
+                <div class="timer-ctrl-btns">
+                    <button type="button" id="cookTimerStartBtn" class="btn primary-btn mini-btn"><i class="fa-solid fa-play"></i> Démarrer</button>
+                    <button type="button" id="cookTimerResetBtn" class="btn ghost-btn mini-btn"><i class="fa-solid fa-rotate-left"></i> Réinit.</button>
+                </div>
+            </div>
+
+            <!-- Corps principal Mode Cuisine : Ingrédients à gauche, Étape pas-à-pas à droite -->
+            <div class="cook-main-layout">
+                <!-- Colonne Ingrédients à cocher -->
+                <aside class="cook-ingredients-pane">
+                    <div class="cook-pane-header">
+                        <h3><i class="fa-solid fa-list-check"></i> Ingrédients</h3>
+                        <span id="cookPortionsBadge" class="cook-portions-pill">4 pers.</span>
+                    </div>
+                    <p class="cook-hint-sub">Touchez un ingrédient pour le barrer une fois prêt :</p>
+                    <ul id="cookIngredientsChecklist" class="cook-checklist">
+                        <!-- Injected via app.js -->
+                    </ul>
+                </aside>
+
+                <!-- Zone pas-à-pas grande taille -->
+                <main class="cook-steps-pane">
+                    <div class="cook-step-tracker">
+                        <span id="cookStepIndexDisplay">Étape 1 sur 4</span>
+                        <div class="cook-progress-bar-bg">
+                            <div id="cookStepProgressBar" class="cook-progress-bar-fill" style="width: 25%;"></div>
+                        </div>
+                    </div>
+
+                    <div class="cook-step-content-box">
+                        <p id="cookStepText" class="cook-step-text">Préchauffer le four...</p>
+                    </div>
+
+                    <div class="cook-step-nav-bar">
+                        <button type="button" id="cookPrevStepBtn" class="btn ghost-btn cook-nav-btn">
+                            <i class="fa-solid fa-arrow-left"></i> Précédent
+                        </button>
+                        <button type="button" id="cookNextStepBtn" class="btn primary-btn cook-nav-btn">
+                            Suivant <i class="fa-solid fa-arrow-right"></i>
+                        </button>
+                    </div>
+                </main>
+            </div>
+        </div>
+    </div>
+
     <!-- Toast Notifications -->
     <div id="toastContainer" class="toast-container"></div>
 
@@ -552,6 +730,6 @@ PRÉPARATION :
     <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <!-- Main Application Logic -->
-    <script src="app.js?v=7"></script>
+    <script src="app.js?v=15"></script>
 </body>
 </html>
