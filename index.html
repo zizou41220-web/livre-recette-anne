@@ -6,7 +6,7 @@
     <title>Livre de recettes d'Anne</title>
     
     <!-- PWA & Mobile Meta Tags -->
-    <meta name="theme-color" content="#f43f5e">
+    <meta name="theme-color" content="#110f16" id="metaThemeColor">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Recettes Anne">
@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=15">
+    <link rel="stylesheet" href="style.css?v=16">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -27,18 +27,28 @@
     <div class="app-container">
         <!-- Header -->
         <header class="app-header">
-            <div class="header-brand">
-                <div class="brand-icon">
-                    <img src="icon-192.png" alt="Logo Recettes Anne" class="header-logo-img">
+            <div class="header-top-row">
+                <div class="header-brand">
+                    <div class="brand-icon">
+                        <img src="icon-192.png" alt="Logo Recettes Anne" class="header-logo-img">
+                    </div>
+                    <div>
+                        <h1>Livre de recettes d'Anne</h1>
+                        <p class="subtitle">Carnet de cuisine familial & scans manuscrits • Smartphone & PC</p>
+                    </div>
                 </div>
-                <div>
-                    <h1>Livre de recettes d'Anne</h1>
-                    <p class="subtitle">Carnet de cuisine familial & scans manuscrits • Smartphone & PC</p>
+                <div class="header-quick-toggles">
+                    <button type="button" id="themeToggleBtn" class="icon-btn" title="Passer au thème clair (Carnet Papier)">
+                        <i class="fa-solid fa-sun"></i>
+                    </button>
+                    <button type="button" id="mobDeviceQuickBtn" class="icon-btn mobile-only-btn" title="Partager sur Smartphone / QR Code">
+                        <i class="fa-solid fa-qrcode"></i>
+                    </button>
                 </div>
             </div>
 
-            <!-- Top Actions -->
-            <div class="header-actions">
+            <!-- Top Actions (Desktop / Tablet) -->
+            <div class="header-actions desktop-only-actions">
                 <button id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
                     <i class="fa-solid fa-cart-shopping"></i>
                     <span>Courses (<span id="groceryCountBadge">0</span>)</span>
@@ -98,7 +108,7 @@
             <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div style="display: flex; align-items: center; gap: 0.75rem;">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v15 Pro
+                    <i class="fa-solid fa-code-branch"></i> v16 Pro
                 </span>
                 <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -278,6 +288,9 @@
                     </small>
                 </div>
 
+                <!-- Zone d'erreur détaillée avec bouton Réessayer -->
+                <div id="scannerErrorBox" class="inline-error-box hidden"></div>
+
                 <div class="editor-bottom-actions">
                     <button type="button" id="retakePhotoBtn" class="btn text-btn">
                         <i class="fa-solid fa-arrow-rotate-left"></i> Reprendre une autre photo
@@ -436,10 +449,7 @@ PRÉPARATION :
                         </div>
                     </div>
 
-                    <div id="urlImportStatus" class="url-import-status hidden">
-                        <i class="fa-solid fa-spinner fa-spin"></i>
-                        <span id="urlImportStatusText">Analyse et extraction de la recette en cours...</span>
-                    </div>
+                    <div id="urlImportStatus" class="url-import-status hidden"></div>
                     <small style="color: var(--text-muted); margin-top: 0.25rem; display: block;">
                         <i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> <strong>Magique :</strong> Cliquez sur « Importer » pour remplir automatiquement tous les ingrédients ajustés par personne, les étapes et la photo du plat !
                     </small>
@@ -551,7 +561,16 @@ PRÉPARATION :
         <div class="modal-content glass-panel ai-modal-content">
             <span class="close-btn ai-close-btn">&times;</span>
             <h2 id="aiModalTitle"><i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> Intelligence Artificielle Google Gemini</h2>
-            <p class="modal-desc">Pour déchiffrer avec une précision chirurgicale les recettes manuscrites de famille (cursive, stylos bille, papier jauni), l'application utilise les modèles de vision <strong>Google Gemini 2.5 & 2.0 Flash</strong>.</p>
+            <p class="modal-desc">Pour déchiffrer avec une précision chirurgicale les recettes manuscrites de famille et importer des liens web, l'application utilise les modèles <strong>Google Gemini 3.8 &amp; 3.5 Flash</strong>.</p>
+
+            <!-- État de la sécurité serveur Supabase Edge Function -->
+            <div id="edgeSecurityBanner" class="edge-security-banner">
+                <i class="fa-solid fa-shield-halved"></i>
+                <div>
+                    <strong>Vérification du mode sécurisé serveur...</strong>
+                    <p>Connexion à la fonction Supabase en cours.</p>
+                </div>
+            </div>
 
             <div class="ai-guide-box">
                 <div class="ai-guide-step">
@@ -586,6 +605,9 @@ PRÉPARATION :
             <div id="aiTestResult" class="ai-test-result hidden"></div>
 
             <div class="ai-modal-actions" style="display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 1.5rem; flex-wrap: wrap;">
+                <button type="button" id="purgeLegacyCloudKeyBtn" class="btn ghost-btn hidden" style="color: #fde68a; border-color: rgba(245,158,11,0.4);" title="Supprimer l'ancienne clé enregistrée dans la table recipes">
+                    <i class="fa-solid fa-broom"></i> Nettoyer l'ancienne clé cloud
+                </button>
                 <button type="button" id="testAiKeyBtn" class="btn ghost-btn">
                     <i class="fa-solid fa-vial-circle-check"></i> Tester la clé
                 </button>
@@ -730,6 +752,6 @@ PRÉPARATION :
     <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <!-- Main Application Logic -->
-    <script src="app.js?v=15"></script>
+    <script src="app.js?v=16"></script>
 </body>
 </html>

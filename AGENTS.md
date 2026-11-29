@@ -28,6 +28,12 @@ livre-recette-anne/
 ├── lancer-application.bat      # Script de démarrage en 1 clic pour Windows
 ├── icon-192.png / icon-512.png # Icônes PWA de l'application
 ├── apple-touch-icon.png        # Icône pour appareils Apple iOS
+├── bump-version.ps1            # Script d'incrémentation automatique du cache PWA (vXX)
+├── supabase/
+│   ├── README.md               # Guide de déploiement de l'Edge Function
+│   └── functions/
+│       └── recipe-proxy/
+│           └── index.ts        # Edge Function sécurisée (proxy CORS + appels Gemini serveur)
 ├── .github/
 │   └── workflows/
 │       └── deploy.yml          # Pipeline CI/CD GitHub Actions pour GitHub Pages
@@ -44,17 +50,22 @@ livre-recette-anne/
   * Stratégie réseau : *Network-first with Cache fallback* pour les assets locaux.
   * Stratégie réseau pour les API : Appel direct avec repli cache pour Supabase, Gemini et les CDN.
   * Mise à jour instantanée : Écoute de l'événement `controllerchange` pour recharger automatiquement l'application dès qu'une nouvelle version est activée.
-* **Responsive Design :**
+* **Responsive Design & Double Thème :**
   * Breakpoints optimisés pour smartphone (< 768px), tablette et ordinateur.
-  * Barre de navigation mobile dédiée en bas d'écran (`.mobile-bottom-nav`) avec accès rapide aux fonctions clés (Recettes, Favoris, Courses, Scanner, Ajouter, État IA).
+  * Double thème commutable **Sombre « Soirée Bistrot »** (`data-theme="dark"`) et **Clair « Carnet Papier »** (`data-theme="light"`), persisté dans `localStorage` (`anne_theme`) via `initTheme()` / `applyTheme()`.
+  * Barre de navigation mobile dédiée en bas d'écran (`.mobile-bottom-nav`) avec accès rapide aux fonctions clés (Recettes, Favoris, Courses, Scanner, Ajouter, État IA), tout en masquant `.desktop-only-actions` sur mobile pour libérer l'écran.
 
-### 3.2. Base de Données & Stockage Cloud (Supabase)
+### 3.2. Base de Données, Edge Function & Stockage Cloud (Supabase)
 * **Client :** Supabase JS SDK v2 via CDN.
+* **Edge Function sécurisée (`supabase/functions/recipe-proxy/index.ts`) :**
+  * Proxy HTTP + IA côté serveur (Deno) interrogé via `callEdgeProxy()` / `checkEdgeProxyHealth()`.
+  * Protège la clé `GEMINI_API_KEY` côté serveur (actions `health`, `gemini-test`, `gemini-web`, `gemini-vision`) et télécharge les pages web/images sans CORS (`fetch-url`, `fetch-image` avec protection SSRF `isSafePublicUrl()`).
+  * Si l'Edge Function n'est pas encore déployée ou sans secret, bascule automatiquement sur le mode client rétro-compatible (proxys CORS parallélisés via `raceFirstSuccess()` + clé locale).
 * **Table principale :** `recipes`
   * Colonnes : `id`, `title`, `type` (`entree`, `plat`, `dessert`, `boisson`), `keywords` (tableau), `content` (texte contenant ingrédients et préparation), `url`, `image_url` (URL string unique ou tableau JSON d'URLs en multi-pages), `created_at`.
 * **Stockage d'images :** Bucket Supabase Storage `recipe-images` avec repli automatique en Base64 si le bucket n'est pas accessible en écriture.
-* **Synchronisation Cloud des Paramètres (`__APP_CONFIG__`) :**
-  * Pour éviter à l'utilisateur de devoir retaper sa clé API Gemini sur smartphone, une ligne spéciale de configuration système est stockée dans la table `recipes` avec `title: '__APP_CONFIG__'` et `type: 'system_config'`.
+* **Synchronisation Cloud héritée (`__APP_CONFIG__`) :**
+  * Si le mode serveur sécurisé n'est pas actif, la ligne `title: '__APP_CONFIG__'` (`type: 'system_config'`) sert de repli pour synchroniser la clé locale. Une fois l'Edge Function active, utiliser `purgeLegacyCloudKey()` (ou le bouton de la modale IA) pour la supprimer de la table publique.
   * **Règle absolue :** Tout agent doit s'assurer que `currentRecipes` filtre systématiquement cette ligne afin qu'elle n'apparaisse jamais comme une recette dans l'interface utilisateur.
 
 ### 3.3. Intelligence Artificielle Google Gemini
@@ -112,15 +123,14 @@ livre-recette-anne/
 ## 5. Règles Impératives pour les Développeurs & Agents
 
 ### Règle 1 : Gestion des Versions et Cache PWA (Cache-Busting)
-Les navigateurs mobiles et les PWA mettent agressivement les fichiers en cache. Lors de chaque modification significative :
-1. Incrémenter la version dans le badge de `index.html` :
-   `<span class="app-version-badge"><i class="fa-solid fa-code-branch"></i> vXX Pro</span>`
-2. Mettre à jour les paramètres de cache dans `index.html` :
-   `<link rel="stylesheet" href="style.css?v=XX">` et `<script src="app.js?v=XX"></script>`
-3. Mettre à jour l'enregistrement dans `app.js` :
-   `navigator.serviceWorker.register('./sw.js?v=XX')`
-4. Mettre à jour le cache dans `sw.js` :
-   `const CACHE_NAME = 'recettes-anne-vXX';` et lister les assets avec `?v=XX`.
+Les navigateurs mobiles et les PWA mettent agressivement les fichiers en cache. Lors de chaque modification significative, **exécuter impérativement le script automatisé** :
+```powershell
+.\bump-version.ps1
+```
+Ce script met à jour simultanément en `vXX` :
+1. `index.html` (`style.css?v=XX`, `app.js?v=XX`, badge `vXX Pro`)
+2. `app.js` (`sw.js?v=XX`)
+3. `sw.js` (`CACHE_NAME = 'recettes-anne-vXX'`, assets avec `?v=XX`)
 
 ### Règle 2 : Déploiement GitHub Pages
 Toute modification destinée à être vérifiée sur smartphone **doit être commitée et poussée sur GitHub** (`git push origin main`), car le smartphone utilise l'URL en ligne `https://zizou41220-web.github.io/livre-recette-anne/`. Des changements uniquement locaux ne seront visibles que sur le PC.
@@ -135,3 +145,8 @@ Toujours utiliser la fonction `normalizeRecipeUrl()` pour nettoyer les liens web
 
 ### Règle 5 : Préservation des Données
 Ne jamais écraser ou altérer la structure de la table Supabase `recipes` sans rétro-compatibilité. Veiller à ce que les recettes au format texte simple et celles avec images multi-pages restent lisibles.
+
+### Règle 6 : Gestion des Erreurs et Boutons « Réessayer »
+* Toujours passer les erreurs par `classifyAppError(err, context)` afin d'afficher un diagnostic précis en français (`OFFLINE`, `TIMEOUT`, `INVALID_KEY`, `QUOTA_EXCEEDED`, `MODEL_UNAVAILABLE`, `PAYLOAD_TOO_LARGE`, `SITE_BLOCKED`, `NO_RECIPE_FOUND`, `DB_ERROR`).
+* Afficher l'erreur via `renderInlineError()` (ou `setUrlImportStatus('error', ...)` dans l'onglet URL) avec un bouton **« Réessayer »** sur toute opération réessayable, et s'assurer que tout texte injecté passe par `escapeHtml()`.
+* Automatiser le versionnage via `.\bump-version.ps1` pour éviter tout oubli de cache PWA.

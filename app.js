@@ -7,6 +7,14 @@
 
 const SUPABASE_URL = 'https://iwtuwtvgrocmxfkmidlk.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml3dHV3dHZncm9jbXhma21pZGxrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgzNTM5NzUsImV4cCI6MjA5MzkyOTk3NX0.ISCfQxrD4dAnygL-teYon-KoJWrzDuTEHFZpe9tslmY';
+const EDGE_PROXY_URL = `${SUPABASE_URL}/functions/v1/recipe-proxy`;
+
+let edgeProxyState = {
+    checked: false,
+    available: false,
+    hasServerKey: false
+};
+let hasLegacyCloudKey = false;
 
 let supabaseClient = null;
 if (window.supabase) {
@@ -26,7 +34,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=15')
+        navigator.serviceWorker.register('./sw.js?v=16')
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -76,6 +84,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function initApp() {
+    initTheme();
     loadFavoritesFromStorage();
     loadGroceryFromStorage();
 
@@ -94,7 +103,264 @@ function initApp() {
     updateAiKeyStatusUI();
     updateGroceryCountBadge();
     loadRecipes();
-    syncCloudApiKey();
+    checkEdgeProxyHealth().then(() => syncCloudApiKey());
+}
+
+/* ============================================================ */
+/* UTILITAIRES : SÉCURITÉ HTML, THÈME & GESTION D'ERREURS       */
+/* ============================================================ */
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function applyTheme(theme) {
+    const safeTheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', safeTheme);
+    localStorage.setItem('anne_theme', safeTheme);
+
+    const metaTheme = document.getElementById('metaThemeColor');
+    if (metaTheme) {
+        metaTheme.setAttribute('content', safeTheme === 'light' ? '#faf6f0' : '#110f16');
+    }
+
+    const themeBtn = document.getElementById('themeToggleBtn');
+    if (themeBtn) {
+        const isLight = safeTheme === 'light';
+        themeBtn.innerHTML = isLight
+            ? '<i class="fa-solid fa-moon"></i>'
+            : '<i class="fa-solid fa-sun"></i>';
+        themeBtn.title = isLight
+            ? 'Passer au thème sombre (Soirée Bistrot)'
+            : 'Passer au thème clair (Carnet Papier)';
+    }
+}
+
+function initTheme() {
+    const savedTheme = localStorage.getItem('anne_theme') || 'dark';
+    applyTheme(savedTheme);
+
+    const themeBtn = document.getElementById('themeToggleBtn');
+    if (themeBtn && !themeBtn.dataset.bound) {
+        themeBtn.dataset.bound = '1';
+        themeBtn.addEventListener('click', () => {
+            const current = document.documentElement.getAttribute('data-theme') || 'dark';
+            applyTheme(current === 'light' ? 'dark' : 'light');
+        });
+    }
+}
+
+/**
+ * Classifie toute erreur réseau, IA, CORS ou base de données en un message clair en français
+ */
+function classifyAppError(err, context = 'general') {
+    const rawMsg = (err && (err.message || String(err))) || '';
+    const status = err && typeof err.status === 'number' ? err.status : 0;
+    const code = (err && err.code) || '';
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return {
+            code: 'OFFLINE',
+            title: 'Pas de connexion Internet',
+            message: 'Vérifiez le Wi-Fi ou les données mobiles puis réessayez.',
+            retryable: true
+        };
+    }
+
+    if (
+        (err && err.name === 'AbortError') ||
+        code === 'TIMEOUT' ||
+        status === 504 ||
+        /aborted|timeout|délai dépassé|timed out/i.test(rawMsg)
+    ) {
+        return {
+            code: 'TIMEOUT',
+            title: 'Délai de réponse dépassé',
+            message: 'Le serveur ou le site de recette met trop de temps à répondre. Réessayez dans un instant.',
+            retryable: true
+        };
+    }
+
+    if (
+        code === 'INVALID_KEY' ||
+        code === 'SERVER_KEY_MISSING' ||
+        status === 401 ||
+        status === 403 ||
+        /API key not valid|API_KEY_INVALID|permission denied|clé.*manquante|clé.*invalide|requise/i.test(rawMsg)
+    ) {
+        return {
+            code: 'INVALID_KEY',
+            title: 'Clé Google Gemini invalide ou manquante',
+            message: edgeProxyState.hasServerKey
+                ? 'La clé serveur GEMINI_API_KEY sur Supabase semble invalide ou expirée.'
+                : 'Vérifiez votre clé API Google Gemini dans les réglages IA.',
+            retryable: false,
+            actionType: 'open-ai-settings',
+            actionLabel: 'Configurer l’IA'
+        };
+    }
+
+    if (
+        code === 'QUOTA_EXCEEDED' ||
+        status === 429 ||
+        /quota|rate limit|resource_exhausted|too many requests/i.test(rawMsg)
+    ) {
+        return {
+            code: 'QUOTA_EXCEEDED',
+            title: 'Quota Google Gemini temporairement atteint',
+            message: 'Trop de requêtes ont été envoyées en peu de temps. Patientez 30 secondes puis réessayez.',
+            retryable: true
+        };
+    }
+
+    if (
+        code === 'MODEL_UNAVAILABLE' ||
+        status === 404 ||
+        /no longer available|not found|not supported for generateContent/i.test(rawMsg)
+    ) {
+        return {
+            code: 'MODEL_UNAVAILABLE',
+            title: 'Modèle IA indisponible',
+            message: 'Le modèle Gemini interrogé n’est plus accessible sur votre clé. Réessayez pour basculer automatiquement.',
+            retryable: true
+        };
+    }
+
+    if (
+        code === 'PAYLOAD_TOO_LARGE' ||
+        status === 413 ||
+        /payload too large|too large|trop volumineux|supérieure à 5 Mo/i.test(rawMsg)
+    ) {
+        return {
+            code: 'PAYLOAD_TOO_LARGE',
+            title: 'Image trop volumineuse',
+            message: 'Essayez avec moins de pages à la fois ou reprenez la photo de plus près.',
+            retryable: true
+        };
+    }
+
+    if (
+        code === 'SITE_BLOCKED' ||
+        /CORS|protection anti-bot|Accès direct au site restreint|bloqué/i.test(rawMsg)
+    ) {
+        return {
+            code: 'SITE_BLOCKED',
+            title: 'Site web protégé ou inaccessible',
+            message: context === 'url-import'
+                ? 'Ce site bloque la lecture directe. Configurez l’IA Gemini (ou la fonction Supabase) pour reconstruire la recette depuis le lien.'
+                : 'Impossible d’accéder à la page demandée.',
+            retryable: true,
+            actionType: !edgeProxyState.hasServerKey && !getGeminiApiKey() ? 'open-ai-settings' : null,
+            actionLabel: 'Configurer l’IA'
+        };
+    }
+
+    if (/Impossible de trouver une recette|NO_RECIPE_FOUND/i.test(rawMsg)) {
+        return {
+            code: 'NO_RECIPE_FOUND',
+            title: 'Aucune recette détectée sur cette page',
+            message: 'Vérifiez que le lien mène bien vers une fiche recette complète (pas une page d’accueil).',
+            retryable: true
+        };
+    }
+
+    if (context === 'db' || /supabase|postgrest|PGRST|Failed to fetch/i.test(rawMsg)) {
+        return {
+            code: 'DB_ERROR',
+            title: 'Connexion au cloud Supabase interrompue',
+            message: 'Impossible de joindre votre carnet en ligne pour le moment.',
+            retryable: true
+        };
+    }
+
+    return {
+        code: 'UNKNOWN',
+        title: 'Une erreur est survenue',
+        message: rawMsg || 'Opération impossible pour le moment.',
+        retryable: true
+    };
+}
+
+/**
+ * Affiche un encart d'erreur clair avec bouton Réessayer et raccourci de configuration si utile
+ */
+function renderInlineError(container, classified, options = {}) {
+    if (!container) return;
+    const { onRetry = null, onDismiss = null, compact = false } = options;
+
+    container.classList.remove('hidden', 'success', 'loading');
+    container.classList.add('error');
+
+    const titleHtml = escapeHtml(classified.title || 'Erreur');
+    const msgHtml = escapeHtml(classified.message || '');
+
+    container.innerHTML = `
+        <div class="inline-error-header">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <div class="inline-error-text">
+                <strong>${titleHtml}</strong>
+                ${msgHtml ? `<p>${msgHtml}</p>` : ''}
+            </div>
+            ${onDismiss ? '<button type="button" class="inline-error-close" title="Fermer">&times;</button>' : ''}
+        </div>
+        ${(classified.retryable && onRetry) || classified.actionType ? `
+            <div class="inline-error-actions ${compact ? 'compact' : ''}">
+                ${classified.retryable && onRetry ? '<button type="button" class="btn primary-btn mini-btn inline-retry-btn"><i class="fa-solid fa-rotate-right"></i> Réessayer</button>' : ''}
+                ${classified.actionType === 'open-ai-settings' ? `<button type="button" class="btn ghost-btn mini-btn inline-action-btn"><i class="fa-solid fa-wand-magic-sparkles"></i> ${escapeHtml(classified.actionLabel || 'Configurer l’IA')}</button>` : ''}
+            </div>
+        ` : ''}
+    `;
+
+    const retryBtn = container.querySelector('.inline-retry-btn');
+    if (retryBtn && typeof onRetry === 'function') {
+        retryBtn.addEventListener('click', () => onRetry());
+    }
+
+    const actionBtn = container.querySelector('.inline-action-btn');
+    if (actionBtn && classified.actionType === 'open-ai-settings') {
+        actionBtn.addEventListener('click', () => openAiSettingsModal());
+    }
+
+    const closeBtn = container.querySelector('.inline-error-close');
+    if (closeBtn && typeof onDismiss === 'function') {
+        closeBtn.addEventListener('click', () => onDismiss());
+    }
+}
+
+function setUrlImportStatus(mode, textOrClassified, onRetry = null) {
+    const statusBox = document.getElementById('urlImportStatus');
+    if (!statusBox) return;
+
+    if (mode === 'hidden') {
+        statusBox.className = 'url-import-status hidden';
+        statusBox.innerHTML = '';
+        return;
+    }
+
+    if (mode === 'loading') {
+        statusBox.className = 'url-import-status loading';
+        statusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span id="urlImportStatusText">${escapeHtml(textOrClassified || 'Analyse en cours...')}</span>`;
+        return;
+    }
+
+    if (mode === 'success') {
+        statusBox.className = 'url-import-status success';
+        statusBox.innerHTML = `<i class="fa-solid fa-circle-check"></i><span id="urlImportStatusText">${escapeHtml(textOrClassified || 'Recette importée avec succès !')}</span>`;
+        return;
+    }
+
+    if (mode === 'error') {
+        statusBox.className = 'url-import-status error';
+        const classified = typeof textOrClassified === 'object'
+            ? textOrClassified
+            : classifyAppError(new Error(String(textOrClassified || '')), 'url-import');
+        renderInlineError(statusBox, classified, { onRetry, compact: true });
+    }
 }
 
 /**
@@ -185,6 +451,7 @@ function setupPwaInstallation() {
 function setupDeviceSyncModal() {
     const deviceBtn = document.getElementById('deviceSyncBtn');
     const mobDeviceBtn = document.getElementById('mobDeviceBtn');
+    const mobDeviceQuickBtn = document.getElementById('mobDeviceQuickBtn');
     const deviceModal = document.getElementById('deviceModal');
     const closeBtn = document.querySelector('.device-close-btn');
     const qrImg = document.getElementById('qrCodeImg');
@@ -238,6 +505,7 @@ function setupDeviceSyncModal() {
 
     if (deviceBtn) deviceBtn.addEventListener('click', openDeviceModal);
     if (mobDeviceBtn) mobDeviceBtn.addEventListener('click', openDeviceModal);
+    if (mobDeviceQuickBtn) mobDeviceQuickBtn.addEventListener('click', openDeviceModal);
 
     if (useWifiIpBtn) {
         useWifiIpBtn.addEventListener('click', () => {
@@ -712,6 +980,11 @@ function resetScannerStudio() {
     document.getElementById('scanUploadZone').classList.remove('hidden');
     document.getElementById('scanEditorArea').classList.add('hidden');
     document.getElementById('ocrProgressContainer').classList.add('hidden');
+    const scannerErr = document.getElementById('scannerErrorBox');
+    if (scannerErr) {
+        scannerErr.classList.add('hidden');
+        scannerErr.innerHTML = '';
+    }
 }
 
 /**
@@ -865,6 +1138,55 @@ function applyScanFilter(ctx, width, height, mode, contrastVal) {
 /* 4. OPTION 1 : DÉCHIFFREMENT IA GOOGLE GEMINI VISION          */
 /* ============================================================ */
 
+async function callEdgeProxy(payload, timeoutMs = 15000) {
+    let timer = null;
+    try {
+        const controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), timeoutMs);
+        const response = await fetch(EDGE_PROXY_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'apikey': SUPABASE_ANON_KEY,
+                'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+            },
+            signal: controller.signal,
+            body: JSON.stringify(payload)
+        });
+        clearTimeout(timer);
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) {
+            const err = new Error(data.error || `Erreur serveur proxy (HTTP ${response.status})`);
+            err.status = data.status || response.status;
+            err.code = data.code || '';
+            throw err;
+        }
+        return data;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+async function checkEdgeProxyHealth() {
+    try {
+        const data = await callEdgeProxy({ action: 'health' }, 3500);
+        edgeProxyState = {
+            checked: true,
+            available: Boolean(data && data.ok),
+            hasServerKey: Boolean(data && data.hasGeminiKey)
+        };
+    } catch {
+        edgeProxyState = {
+            checked: true,
+            available: false,
+            hasServerKey: false
+        };
+    }
+    updateAiKeyStatusUI();
+    return edgeProxyState;
+}
+
 function getGeminiApiKey() {
     return (localStorage.getItem('anne_gemini_api_key') || '').trim();
 }
@@ -878,7 +1200,12 @@ async function setGeminiApiKey(key) {
     }
     updateAiKeyStatusUI();
 
-    // Synchronisation automatique vers Supabase pour que le smartphone en profite instantanément
+    // Si le mode sécurisé serveur est actif, ne jamais ré-exposer la clé dans la table publique recipes
+    if (edgeProxyState.hasServerKey) {
+        return;
+    }
+
+    // Repli rétro-compatible uniquement tant que l'Edge Function serveur n'est pas configurée
     if (supabaseClient) {
         try {
             const { data } = await supabaseClient
@@ -898,17 +1225,38 @@ async function setGeminiApiKey(key) {
 
             if (data && data.id) {
                 await supabaseClient.from('recipes').update(configPayload).eq('id', data.id);
+                hasLegacyCloudKey = Boolean(trimmed);
             } else if (trimmed) {
                 await supabaseClient.from('recipes').insert([configPayload]);
+                hasLegacyCloudKey = true;
             }
+            updateAiKeyStatusUI();
         } catch (err) {
             console.warn("Échec synchronisation clé cloud:", err);
         }
     }
 }
 
+async function purgeLegacyCloudKey() {
+    if (!supabaseClient) return;
+    try {
+        const { error } = await supabaseClient
+            .from('recipes')
+            .delete()
+            .eq('title', '__APP_CONFIG__');
+
+        if (error) throw error;
+        hasLegacyCloudKey = false;
+        updateAiKeyStatusUI();
+        showToast("Ancienne clé supprimée de la base publique. Vos appels passent désormais par le serveur sécurisé !", "success");
+    } catch (err) {
+        console.error("Erreur purge clé legacy:", err);
+        showToast("Impossible de supprimer la ligne __APP_CONFIG__ (vérifiez les droits Supabase).", "error");
+    }
+}
+
 /**
- * Synchronise la clé API depuis Supabase si absente en local (permet au smartphone d'avoir l'IA immédiatement)
+ * Synchronise la clé API depuis Supabase si le mode sécurisé serveur n'est pas encore activé
  */
 async function syncCloudApiKey() {
     if (!supabaseClient) return;
@@ -919,6 +1267,13 @@ async function syncCloudApiKey() {
             .eq('title', '__APP_CONFIG__')
             .maybeSingle();
 
+        hasLegacyCloudKey = Boolean(data && data.id);
+
+        if (edgeProxyState.hasServerKey) {
+            updateAiKeyStatusUI();
+            return;
+        }
+
         const currentLocalKey = getGeminiApiKey();
 
         if (data && data.content) {
@@ -928,7 +1283,7 @@ async function syncCloudApiKey() {
                     if (!currentLocalKey) {
                         localStorage.setItem('anne_gemini_api_key', conf.gemini_api_key.trim());
                         updateAiKeyStatusUI();
-                        console.log("Clé Gemini synchronisée automatiquement depuis Supabase pour cet appareil !");
+                        console.log("Clé Gemini synchronisée depuis Supabase pour cet appareil.");
                     }
                 } else if (currentLocalKey) {
                     await supabaseClient.from('recipes').update({
@@ -945,7 +1300,9 @@ async function syncCloudApiKey() {
                 url: null,
                 image_url: null
             }]);
+            hasLegacyCloudKey = true;
         }
+        updateAiKeyStatusUI();
     } catch (err) {
         console.warn("Synchronisation clé cloud:", err);
     }
@@ -953,30 +1310,48 @@ async function syncCloudApiKey() {
 
 function updateAiKeyStatusUI() {
     const key = getGeminiApiKey();
-    const hasKey = Boolean(key);
+    const hasServerKey = Boolean(edgeProxyState && edgeProxyState.hasServerKey);
+    const hasKey = hasServerKey || Boolean(key);
 
     // Badge dans l'en-tête
     const headerBtn = document.getElementById('openAiSettingsBtn');
     const headerBadge = document.getElementById('headerAiBadge');
     if (headerBtn) {
         headerBtn.classList.toggle('header-ai-active', hasKey);
-        headerBtn.title = hasKey ? "IA Gemini active : prête pour transcrire les recettes manuscrites" : "Configurer l'IA Google Gemini (lecture manuscrite)";
+        headerBtn.title = hasServerKey
+            ? "IA Gemini sécurisée côté serveur Supabase"
+            : (hasKey ? "IA Gemini active : prête pour transcrire les recettes manuscrites" : "Configurer l'IA Google Gemini");
     }
     if (headerBadge) {
-        headerBadge.innerHTML = hasKey ? '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête' : 'IA Gemini';
+        if (hasServerKey) {
+            headerBadge.innerHTML = '<i class="fa-solid fa-shield-halved" style="color:#6ee7b7;"></i> IA Sécurisée';
+        } else if (hasKey) {
+            headerBadge.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête';
+        } else {
+            headerBadge.textContent = 'IA Gemini';
+        }
     }
 
     // Badge navigation mobile
     const mobAiBadge = document.getElementById('mobAiBadgeText');
     if (mobAiBadge) {
-        mobAiBadge.innerHTML = hasKey ? '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête' : 'IA Gemini';
+        if (hasServerKey) {
+            mobAiBadge.innerHTML = '<i class="fa-solid fa-shield-halved" style="color:#6ee7b7;"></i> IA Sûre';
+        } else if (hasKey) {
+            mobAiBadge.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête';
+        } else {
+            mobAiBadge.textContent = 'IA Gemini';
+        }
     }
 
     // Pilule dans le scanner
     const pill = document.getElementById('scannerAiKeyPill');
     const configBtn = document.getElementById('scannerConfigureAiBtn');
     if (pill) {
-        if (hasKey) {
+        if (hasServerKey) {
+            pill.className = 'badge-pill ai-active';
+            pill.innerHTML = '<i class="fa-solid fa-shield-halved"></i> IA Sécurisée (Serveur)';
+        } else if (hasKey) {
             pill.className = 'badge-pill ai-active';
             pill.innerHTML = '<i class="fa-solid fa-circle-check"></i> IA Gemini Prête';
         } else {
@@ -985,13 +1360,49 @@ function updateAiKeyStatusUI() {
         }
     }
     if (configBtn) {
-        configBtn.textContent = hasKey ? "Modifier la clé" : "Configurer la clé gratuite";
+        configBtn.textContent = hasServerKey ? "Voir l'état serveur" : (hasKey ? "Modifier la clé" : "Configurer la clé gratuite");
+    }
+
+    // Bandeau de sécurité dans la modale IA
+    const securityBanner = document.getElementById('edgeSecurityBanner');
+    if (securityBanner) {
+        if (hasServerKey) {
+            securityBanner.className = 'edge-security-banner secure';
+            securityBanner.innerHTML = `
+                <i class="fa-solid fa-shield-halved"></i>
+                <div>
+                    <strong>Mode Sécurisé Serveur Actif (Supabase Edge Function)</strong>
+                    <p>Votre clé Gemini est protégée côté serveur et les imports web contournent les blocages CORS sans proxy public.</p>
+                </div>`;
+        } else if (edgeProxyState.available) {
+            securityBanner.className = 'edge-security-banner legacy';
+            securityBanner.innerHTML = `
+                <i class="fa-solid fa-circle-info"></i>
+                <div>
+                    <strong>Fonction Edge détectée — Secret manquant</strong>
+                    <p>Ajoutez le secret <code>GEMINI_API_KEY</code> dans les réglages Edge Functions de Supabase pour activer le mode 100 % sécurisé.</p>
+                </div>`;
+        } else {
+            securityBanner.className = 'edge-security-banner legacy';
+            securityBanner.innerHTML = `
+                <i class="fa-solid fa-key"></i>
+                <div>
+                    <strong>Mode Clé Navigateur (Repli local)</strong>
+                    <p>Pour sécuriser la clé côté serveur et accélérer les imports web, déployez la fonction <code>recipe-proxy</code> décrite dans <code>supabase/README.md</code>.</p>
+                </div>`;
+        }
+    }
+
+    // Bouton de nettoyage de l'ancienne clé __APP_CONFIG__ exposée
+    const purgeBtn = document.getElementById('purgeLegacyCloudKeyBtn');
+    if (purgeBtn) {
+        purgeBtn.classList.toggle('hidden', !(hasLegacyCloudKey && hasServerKey));
     }
 
     // Bouton de suppression dans la modale
     const deleteBtn = document.getElementById('deleteAiKeyBtn');
     if (deleteBtn) {
-        deleteBtn.classList.toggle('hidden', !hasKey);
+        deleteBtn.classList.toggle('hidden', !key);
     }
 }
 
@@ -1006,6 +1417,7 @@ function openAiSettingsModal() {
         testResult.className = 'ai-test-result hidden';
         testResult.textContent = '';
     }
+    updateAiKeyStatusUI();
     modal.classList.remove('hidden');
 }
 
@@ -1020,6 +1432,7 @@ function setupAiSettings() {
     const saveBtn = document.getElementById('saveAiKeyBtn');
     const deleteBtn = document.getElementById('deleteAiKeyBtn');
     const testBtn = document.getElementById('testAiKeyBtn');
+    const purgeBtn = document.getElementById('purgeLegacyCloudKeyBtn');
     const testResult = document.getElementById('aiTestResult');
 
     if (toggleBtn && input) {
@@ -1031,13 +1444,13 @@ function setupAiSettings() {
     }
 
     if (saveBtn) {
-        saveBtn.addEventListener('click', () => {
+        saveBtn.addEventListener('click', async () => {
             const key = input ? input.value.trim() : '';
             if (!key) {
                 showToast("Veuillez saisir votre clé API Gemini.", "error");
                 return;
             }
-            setGeminiApiKey(key);
+            await setGeminiApiKey(key);
             showToast("Clé IA Gemini enregistrée avec succès !", "success");
             closeAiSettingsModal();
 
@@ -1049,9 +1462,9 @@ function setupAiSettings() {
     }
 
     if (deleteBtn) {
-        deleteBtn.addEventListener('click', () => {
+        deleteBtn.addEventListener('click', async () => {
             if (confirm("Supprimer la clé API Gemini de cet appareil ?")) {
-                setGeminiApiKey('');
+                await setGeminiApiKey('');
                 if (input) input.value = '';
                 showToast("Clé Gemini supprimée.", "info");
                 closeAiSettingsModal();
@@ -1059,10 +1472,18 @@ function setupAiSettings() {
         });
     }
 
+    if (purgeBtn) {
+        purgeBtn.addEventListener('click', async () => {
+            purgeBtn.disabled = true;
+            await purgeLegacyCloudKey();
+            purgeBtn.disabled = false;
+        });
+    }
+
     if (testBtn) {
         testBtn.addEventListener('click', async () => {
             const key = input ? input.value.trim() : '';
-            if (!key) {
+            if (!key && !edgeProxyState.hasServerKey) {
                 showToast("Veuillez d'abord saisir une clé pour la tester.", "error");
                 return;
             }
@@ -1077,17 +1498,19 @@ function setupAiSettings() {
 
             try {
                 const res = await testGeminiApiKey(key);
+                const modeLabel = res.via === 'edge' ? ' (via serveur sécurisé)' : '';
                 if (testResult) {
                     testResult.className = 'ai-test-result success';
-                    testResult.innerHTML = `<i class="fa-solid fa-circle-check"></i> <strong>Connexion réussie !</strong> Le modèle <em>${res.model}</em> répond parfaitement.`;
+                    testResult.innerHTML = `<i class="fa-solid fa-circle-check"></i> <strong>Connexion réussie${modeLabel} !</strong> Le modèle <em>${escapeHtml(res.model)}</em> répond parfaitement.`;
                 }
-                showToast("Clé Gemini valide !", "success");
+                showToast("Connexion Gemini valide !", "success");
             } catch (err) {
+                const classified = classifyAppError(err, 'ai-test');
                 if (testResult) {
                     testResult.className = 'ai-test-result error';
-                    testResult.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <strong>Échec du test :</strong> ${err.message || 'Clé invalide'}`;
+                    testResult.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <strong>${escapeHtml(classified.title)} :</strong> ${escapeHtml(classified.message)}`;
                 }
-                showToast("Échec du test de la clé.", "error");
+                showToast(classified.title, "error");
             } finally {
                 testBtn.disabled = false;
                 testBtn.innerHTML = '<i class="fa-solid fa-vial-circle-check"></i> Tester la clé';
@@ -1106,23 +1529,15 @@ const GEMINI_DEFAULT_MODELS = [
 
 let cachedGeminiModels = null;
 
-/**
- * Fournit immédiatement la liste des modèles prioritaires (rapide, sans attendre un aller-retour réseau)
- * et interroge l'API en repli si nécessaire.
- */
 async function getGeminiCandidateModels(apiKey) {
     if (cachedGeminiModels && cachedGeminiModels.length > 0) {
         return cachedGeminiModels;
     }
-
-    // Par défaut, retourner immédiatement les modèles actuels recommandés par Google
     return GEMINI_DEFAULT_MODELS;
 }
 
-/**
- * Rafraîchit les modèles dynamiquement si les modèles par défaut échouent
- */
 async function fetchAvailableGeminiModels(apiKey) {
+    if (!apiKey) return GEMINI_DEFAULT_MODELS;
     try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 4000);
@@ -1162,41 +1577,91 @@ async function fetchAvailableGeminiModels(apiKey) {
 }
 
 async function testGeminiApiKey(apiKey) {
-    if (!apiKey) throw new Error("Clé manquante.");
-    const models = await getGeminiCandidateModels(apiKey);
-    let lastErr = null;
-
-    for (const model of models) {
-        try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }]
-                })
-            });
-
-            if (response.ok) {
-                return { success: true, model };
-            }
-
-            const errJson = await response.json().catch(() => ({}));
-            lastErr = new Error(errJson?.error?.message || `Erreur HTTP ${response.status}`);
-        } catch (err) {
-            lastErr = err;
-        }
+    if (!apiKey && edgeProxyState.hasServerKey) {
+        const data = await callEdgeProxy({ action: 'gemini-test' }, 10000);
+        return { success: true, model: data.model, via: 'edge' };
     }
 
-    throw lastErr || new Error("Impossible de joindre Google Gemini.");
+    if (!apiKey) {
+        const err = new Error("Clé manquante.");
+        err.status = 401;
+        err.code = 'INVALID_KEY';
+        throw err;
+    }
+
+    const attemptList = async (models) => {
+        let lastErr = null;
+        let sawNotFound = false;
+
+        for (const model of models) {
+            let timer = null;
+            try {
+                const controller = new AbortController();
+                timer = setTimeout(() => controller.abort(), 8000);
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }]
+                    })
+                });
+                clearTimeout(timer);
+
+                if (response.ok) {
+                    return { ok: true, model };
+                }
+
+                const errJson = await response.json().catch(() => ({}));
+                const err = new Error(errJson?.error?.message || `Erreur HTTP ${response.status}`);
+                err.status = response.status;
+                if (response.status === 401 || response.status === 403 || response.status === 429) {
+                    throw err;
+                }
+                if (response.status === 404) sawNotFound = true;
+                lastErr = err;
+            } catch (err) {
+                if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+                    throw err;
+                }
+                lastErr = err;
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+        }
+        return { ok: false, sawNotFound, lastErr };
+    };
+
+    const models = await getGeminiCandidateModels(apiKey);
+    const firstTry = await attemptList(models);
+    if (firstTry.ok) return { success: true, model: firstTry.model, via: 'direct' };
+
+    if (firstTry.sawNotFound && !cachedGeminiModels) {
+        const refreshed = await fetchAvailableGeminiModels(apiKey);
+        const retry = await attemptList(refreshed);
+        if (retry.ok) return { success: true, model: retry.model, via: 'direct' };
+        if (retry.lastErr) throw retry.lastErr;
+    }
+
+    throw firstTry.lastErr || new Error("Impossible de joindre Google Gemini.");
 }
 
 /**
  * Appel à l'IA Google Gemini Vision pour transcrire une ou plusieurs pages de recette
  */
 async function callGeminiVision(apiKey, imagesBase64) {
-    const models = await getGeminiCandidateModels(apiKey);
-    let lastError = null;
+    if (edgeProxyState.hasServerKey) {
+        const data = await callEdgeProxy({ action: 'gemini-vision', imagesBase64 }, 28000);
+        if (data && data.recipe) return data.recipe;
+    }
+
+    if (!apiKey) {
+        const err = new Error("Clé Gemini requise.");
+        err.status = 401;
+        err.code = 'INVALID_KEY';
+        throw err;
+    }
 
     const parts = [
         {
@@ -1235,51 +1700,77 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
         });
     });
 
-    for (const model of models) {
-        let timer = null;
-        try {
-            const controller = new AbortController();
-            timer = setTimeout(() => controller.abort(), 25000); // 25s max pour l'analyse vision
+    const attemptVision = async (models) => {
+        let lastError = null;
+        let sawNotFound = false;
 
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: controller.signal,
-                body: JSON.stringify({
-                    contents: [{ parts }],
-                    generationConfig: {
-                        temperature: 0.2,
-                        response_mime_type: "application/json"
+        for (const model of models) {
+            let timer = null;
+            try {
+                const controller = new AbortController();
+                timer = setTimeout(() => controller.abort(), 25000); // 25s max pour l'analyse vision
+
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        contents: [{ parts }],
+                        generationConfig: {
+                            temperature: 0.2,
+                            response_mime_type: "application/json"
+                        }
+                    })
+                });
+                clearTimeout(timer);
+
+                if (!response.ok) {
+                    const errJson = await response.json().catch(() => ({}));
+                    const err = new Error(errJson?.error?.message || `HTTP ${response.status}`);
+                    err.status = response.status;
+                    if (response.status === 401 || response.status === 403 || response.status === 413 || response.status === 429) {
+                        throw err;
                     }
-                })
-            });
-            clearTimeout(timer);
+                    if (response.status === 404) sawNotFound = true;
+                    throw err;
+                }
 
-            if (!response.ok) {
-                const errJson = await response.json().catch(() => ({}));
-                const msg = errJson?.error?.message || `HTTP ${response.status}`;
-                throw new Error(msg);
+                const data = await response.json();
+                const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!textResponse) throw new Error("Réponse vide de Gemini");
+
+                let cleanJsonStr = textResponse.trim();
+                if (cleanJsonStr.startsWith('```')) {
+                    cleanJsonStr = cleanJsonStr.replace(/^```(json)?\n?/, '').replace(/\n?```$/, '').trim();
+                }
+
+                return { ok: true, parsed: JSON.parse(cleanJsonStr) };
+            } catch (err) {
+                console.warn(`Échec Gemini Vision avec le modèle ${model}:`, err);
+                if (err && (err.status === 401 || err.status === 403 || err.status === 413 || err.status === 429)) {
+                    throw err;
+                }
+                lastError = err;
+            } finally {
+                if (timer) clearTimeout(timer);
             }
-
-            const data = await response.json();
-            const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!textResponse) throw new Error("Réponse vide de Gemini");
-
-            let cleanJsonStr = textResponse.trim();
-            if (cleanJsonStr.startsWith('```')) {
-                cleanJsonStr = cleanJsonStr.replace(/^```(json)?\n?/, '').replace(/\n?```$/, '').trim();
-            }
-
-            const parsed = JSON.parse(cleanJsonStr);
-            return parsed;
-        } catch (err) {
-            console.warn(`Échec Gemini avec le modèle ${model}:`, err);
-            lastError = err;
         }
+        return { ok: false, sawNotFound, lastError };
+    };
+
+    const models = await getGeminiCandidateModels(apiKey);
+    const firstTry = await attemptVision(models);
+    if (firstTry.ok) return firstTry.parsed;
+
+    if (firstTry.sawNotFound && !cachedGeminiModels) {
+        const refreshed = await fetchAvailableGeminiModels(apiKey);
+        const retry = await attemptVision(refreshed);
+        if (retry.ok) return retry.parsed;
+        if (retry.lastError) throw retry.lastError;
     }
 
-    throw lastError || new Error("Impossible de communiquer avec Google Gemini.");
+    throw firstTry.lastError || new Error("Impossible de communiquer avec Google Gemini.");
 }
 
 /**
@@ -1455,44 +1946,96 @@ function makeAbsoluteUrl(relUrl, baseUrl) {
 }
 
 /**
- * Tente de récupérer le HTML d'une URL via des proxys CORS fiables et rapides
+ * Résout dès que la première promesse réussit (compatible navigateurs sans Promise.any)
+ */
+function raceFirstSuccess(promises) {
+    return new Promise((resolve, reject) => {
+        let pending = promises.length;
+        if (pending === 0) {
+            reject(new Error("Aucune source disponible."));
+            return;
+        }
+        let lastErr = null;
+        promises.forEach(p => {
+            Promise.resolve(p).then(
+                val => resolve(val),
+                err => {
+                    lastErr = err;
+                    pending--;
+                    if (pending === 0) reject(lastErr || new Error("Toutes les tentatives ont échoué."));
+                }
+            );
+        });
+    });
+}
+
+/**
+ * Récupère le HTML d'une URL via l'Edge Function Supabase (prioritaire) ou en parallèle sur les proxys CORS
  */
 async function fetchHtmlWithCorsFallback(targetUrl) {
+    // 1. Priorité au proxy serveur Supabase Edge Function (rapide, sans limite CORS)
+    if (edgeProxyState.available || !edgeProxyState.checked) {
+        try {
+            const edgeRes = await callEdgeProxy({ action: 'fetch-url', url: targetUrl }, 7500);
+            if (edgeRes && edgeRes.html && edgeRes.html.length > 400) {
+                edgeProxyState.checked = true;
+                edgeProxyState.available = true;
+                return edgeRes.html;
+            }
+        } catch (e) {
+            console.warn("Proxy Edge indisponible pour cette URL, bascule sur proxys CORS parallèles :", e.message);
+        }
+    }
+
+    // 2. Repli : lancer les 3 proxys publics en parallèle (3.5s max au total au lieu de 10.5s)
     const proxies = [
         `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
         `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
         `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`
     ];
 
-    for (const proxyUrl of proxies) {
-        let timer = null;
-        try {
-            const controller = new AbortController();
-            timer = setTimeout(() => controller.abort(), 3500); // Max 3.5s par proxy pour ne pas faire attendre l'utilisateur
-            const response = await fetch(proxyUrl, { signal: controller.signal });
-
-            if (response.ok) {
+    try {
+        return await raceFirstSuccess(proxies.map(async (proxyUrl) => {
+            let timer = null;
+            try {
+                const controller = new AbortController();
+                timer = setTimeout(() => controller.abort(), 3500);
+                const response = await fetch(proxyUrl, { signal: controller.signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const text = await response.text();
-                clearTimeout(timer);
-                if (text && text.length > 500) {
-                    return text;
-                }
+                if (!text || text.length <= 500) throw new Error("Contenu insuffisant");
+                return text;
+            } finally {
+                if (timer) clearTimeout(timer);
             }
-        } catch (e) {
-            // Passer au proxy suivant sans bloquer
-        } finally {
-            if (timer) clearTimeout(timer);
-        }
+        }));
+    } catch {
+        const err = new Error("Accès direct au site restreint (protection anti-bot ou CORS).");
+        err.code = 'SITE_BLOCKED';
+        throw err;
     }
-    throw new Error("Accès direct au site restreint.");
 }
 
 /**
  * Appel Gemini textuel pour analyser une recette depuis son URL ou son texte brut HTML
  */
 async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", targetPortions = 4) {
-    const models = await getGeminiCandidateModels(apiKey);
-    let lastError = null;
+    if (edgeProxyState.hasServerKey) {
+        const data = await callEdgeProxy({
+            action: 'gemini-web',
+            webUrl,
+            htmlSnippet,
+            targetPortions
+        }, 18000);
+        if (data && data.recipe) return data.recipe;
+    }
+
+    if (!apiKey) {
+        const err = new Error("Clé Gemini requise.");
+        err.status = 401;
+        err.code = 'INVALID_KEY';
+        throw err;
+    }
 
     // Réduire l'extrait à 10 000 caractères pour une réponse ultra rapide de l'IA (en 1 à 3 secondes)
     const cleanSnippet = (htmlSnippet || "").slice(0, 10000);
@@ -1527,50 +2070,77 @@ Réponds STRICTEMENT avec un JSON valide :
   "imageUrl": "URL de l'image si repérée dans l'extrait, sinon null"
 }`;
 
-    for (const model of models) {
-        let timer = null;
-        try {
-            const controller = new AbortController();
-            timer = setTimeout(() => controller.abort(), 12000); // 12s max par modèle
+    const attemptWeb = async (models) => {
+        let lastError = null;
+        let sawNotFound = false;
 
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-            const response = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: controller.signal,
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: promptText }] }],
-                    generationConfig: {
-                        temperature: 0.2,
-                        response_mime_type: "application/json"
+        for (const model of models) {
+            let timer = null;
+            try {
+                const controller = new AbortController();
+                timer = setTimeout(() => controller.abort(), 14000);
+
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: promptText }] }],
+                        generationConfig: {
+                            temperature: 0.2,
+                            response_mime_type: "application/json"
+                        }
+                    })
+                });
+                clearTimeout(timer);
+
+                if (!response.ok) {
+                    const errJson = await response.json().catch(() => ({}));
+                    const err = new Error(errJson?.error?.message || `HTTP ${response.status}`);
+                    err.status = response.status;
+                    if (response.status === 401 || response.status === 403 || response.status === 429) {
+                        throw err;
                     }
-                })
-            });
-            clearTimeout(timer);
+                    if (response.status === 404) sawNotFound = true;
+                    throw err;
+                }
 
-            if (!response.ok) {
-                const errJson = await response.json().catch(() => ({}));
-                throw new Error(errJson?.error?.message || `HTTP ${response.status}`);
+                const data = await response.json();
+                const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!textResponse) throw new Error("Réponse vide de Gemini");
+
+                let cleanJsonStr = textResponse.trim();
+                if (cleanJsonStr.startsWith('```')) {
+                    cleanJsonStr = cleanJsonStr.replace(/^```(json)?\n?/, '').replace(/\n?```$/, '').trim();
+                }
+
+                return { ok: true, parsed: JSON.parse(cleanJsonStr) };
+            } catch (err) {
+                console.warn(`Gemini web extraction échoué sur ${model}:`, err);
+                if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+                    throw err;
+                }
+                lastError = err;
+            } finally {
+                if (timer) clearTimeout(timer);
             }
-
-            const data = await response.json();
-            const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!textResponse) throw new Error("Réponse vide de Gemini");
-
-            let cleanJsonStr = textResponse.trim();
-            if (cleanJsonStr.startsWith('```')) {
-                cleanJsonStr = cleanJsonStr.replace(/^```(json)?\n?/, '').replace(/\n?```$/, '').trim();
-            }
-
-            return JSON.parse(cleanJsonStr);
-        } catch (err) {
-            console.warn(`Gemini web extraction échoué sur ${model}:`, err);
-            lastError = err;
-        } finally {
-            if (timer) clearTimeout(timer);
         }
+        return { ok: false, sawNotFound, lastError };
+    };
+
+    const models = await getGeminiCandidateModels(apiKey);
+    const firstTry = await attemptWeb(models);
+    if (firstTry.ok) return firstTry.parsed;
+
+    if (firstTry.sawNotFound && !cachedGeminiModels) {
+        const refreshed = await fetchAvailableGeminiModels(apiKey);
+        const retry = await attemptWeb(refreshed);
+        if (retry.ok) return retry.parsed;
+        if (retry.lastError) throw retry.lastError;
     }
-    throw lastError || new Error("Échec d'analyse par l'IA");
+
+    throw firstTry.lastError || new Error("Échec d'analyse par l'IA");
 }
 
 /**
@@ -1579,16 +2149,19 @@ Réponds STRICTEMENT avec un JSON valide :
 async function importRecipeFromWebUrl(rawUrl) {
     const cleanUrl = normalizeRecipeUrl(rawUrl);
     if (!cleanUrl || !cleanUrl.startsWith('http')) {
+        setUrlImportStatus('error', {
+            code: 'INVALID_URL',
+            title: 'Lien de recette invalide',
+            message: 'Collez une adresse complète commençant par http:// ou https://.',
+            retryable: false
+        });
         showToast("Veuillez entrer une adresse de recette valide.", "error");
         return;
     }
 
-    const statusBox = document.getElementById('urlImportStatus');
-    const statusText = document.getElementById('urlImportStatusText');
     const importBtn = document.getElementById('importFromUrlBtn');
 
-    if (statusBox) statusBox.classList.remove('hidden', 'success');
-    if (statusText) statusText.textContent = "Connexion au site de recette...";
+    setUrlImportStatus('loading', "Connexion au site de recette...");
     if (importBtn) {
         importBtn.disabled = true;
         importBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Importation...</span>';
@@ -1598,51 +2171,57 @@ async function importRecipeFromWebUrl(rawUrl) {
     let fetchedHtml = null;
 
     try {
-        // 1. Tenter d'abord de récupérer le HTML directement (CORS proxy) pour avoir les vraies données
-        if (statusText) statusText.textContent = "Téléchargement de la page de recette...";
+        // 1. Récupérer le HTML (Edge Function prioritaire ou proxys parallèles)
+        setUrlImportStatus('loading', "Téléchargement de la page de recette...");
         try {
             fetchedHtml = await fetchHtmlWithCorsFallback(cleanUrl);
         } catch (proxyErr) {
-            console.warn("Échec proxy CORS:", proxyErr);
+            console.warn("Échec récupération HTML direct:", proxyErr);
         }
 
-        // 2. Si on a le HTML, extraire les métadonnées Schema.org Recipe (ultra précis pour Marmiton, 750g, etc.)
+        // 2. Extraire les métadonnées Schema.org Recipe si on a le HTML
         if (fetchedHtml) {
-            if (statusText) statusText.textContent = "Extraction des ingrédients et étapes...";
+            setUrlImportStatus('loading', "Extraction des ingrédients et étapes...");
             const schemaData = extractSchemaRecipeFromHtml(fetchedHtml, cleanUrl);
             if (schemaData && schemaData.ingredients.length > 0 && schemaData.instructions.length > 0) {
                 recipeResult = schemaData;
             }
         }
 
-        // 3. Si l'extraction directe n'a pas suffi, utiliser l'IA Gemini avec le HTML ou l'URL
+        // 3. Repli intelligent via l'IA Gemini (Edge Function sécurisée ou clé locale)
         if (!recipeResult) {
             let apiKey = getGeminiApiKey();
-            if (!apiKey) {
-                if (statusText) statusText.textContent = "Récupération de la clé IA...";
-                await syncCloudApiKey();
-                apiKey = getGeminiApiKey();
+            if (!edgeProxyState.hasServerKey && !apiKey) {
+                setUrlImportStatus('loading', "Vérification de la configuration IA...");
+                await checkEdgeProxyHealth();
+                if (!edgeProxyState.hasServerKey) {
+                    await syncCloudApiKey();
+                    apiKey = getGeminiApiKey();
+                }
             }
 
             const targetPortions = parseInt(document.getElementById('importPortionsInput')?.value || '4', 10);
 
-            if (apiKey) {
-                if (statusText) statusText.textContent = `Analyse intelligente IA (ajustée pour ${targetPortions} pers.)...`;
+            if (edgeProxyState.hasServerKey || apiKey) {
+                setUrlImportStatus('loading', `Analyse intelligente IA (ajustée pour ${targetPortions} pers.)...`);
                 recipeResult = await callGeminiWebRecipeExtraction(apiKey, cleanUrl, fetchedHtml || "", targetPortions);
             } else if (!fetchedHtml) {
-                throw new Error("Impossible d'accéder au site sans clé IA. Votre clé Gemini est requise (cliquez sur 'IA Gemini' en bas pour la renseigner).");
+                const blockedErr = new Error("Accès direct au site restreint sans clé IA.");
+                blockedErr.code = 'SITE_BLOCKED';
+                throw blockedErr;
             }
         }
 
         if (!recipeResult || (!recipeResult.title && (!recipeResult.ingredients || recipeResult.ingredients.length === 0))) {
-            throw new Error("Impossible de trouver une recette sur cette page.");
+            const notFoundErr = new Error("Impossible de trouver une recette sur cette page.");
+            notFoundErr.code = 'NO_RECIPE_FOUND';
+            throw notFoundErr;
         }
 
         // 4. Télécharger l'image de la recette si trouvée pour l'intégrer directement
         if (recipeResult.imageUrl) {
             try {
-                if (statusText) statusText.textContent = "Récupération de la photo du plat...";
-                // Tenter de charger l'image comme blob via proxy CORS
+                setUrlImportStatus('loading', "Récupération de la photo du plat...");
                 const imgBlob = await fetchImageAsBlob(recipeResult.imageUrl);
                 if (imgBlob) {
                     pendingImageBlobs = [imgBlob];
@@ -1651,14 +2230,14 @@ async function importRecipeFromWebUrl(rawUrl) {
                     currentRecipeImages = [recipeResult.imageUrl];
                     pendingImageBlobs = [];
                 }
-            } catch (e) {
+            } catch {
                 currentRecipeImages = [recipeResult.imageUrl];
                 pendingImageBlobs = [];
             }
         }
 
         // 5. Remplir les champs du formulaire
-        if (statusText) statusText.textContent = "Application dans la recette...";
+        setUrlImportStatus('loading', "Application dans la recette...");
         document.getElementById('recipeTitle').value = recipeResult.title || document.getElementById('recipeTitle').value || "Recette Web";
         if (recipeResult.type && ['entree', 'plat', 'dessert', 'boisson'].includes(recipeResult.type)) {
             document.getElementById('recipeType').value = recipeResult.type;
@@ -1699,19 +2278,21 @@ async function importRecipeFromWebUrl(rawUrl) {
         // Basculer sur l'onglet texte pour voir les ingrédients et étapes
         switchFormTab('text-tab');
 
-        if (statusBox) statusBox.classList.add('success');
-        if (statusText) statusText.innerHTML = '<i class="fa-solid fa-circle-check"></i> Recette importée avec succès !';
+        setUrlImportStatus('success', "Recette importée avec succès !");
         showToast("Recette importée avec succès ! Titre, ingrédients, étapes et photo pré-remplis.", "success");
 
         setTimeout(() => {
-            if (statusBox) statusBox.classList.add('hidden');
+            const box = document.getElementById('urlImportStatus');
+            if (box && box.classList.contains('success')) {
+                setUrlImportStatus('hidden');
+            }
         }, 4000);
 
     } catch (err) {
         console.error("Erreur import web:", err);
-        if (statusBox) statusBox.classList.remove('success');
-        if (statusText) statusText.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${err.message || "Échec de l'import"}`;
-        showToast(`Import échoué : ${err.message || 'Lien inaccessible'}`, "error");
+        const classified = classifyAppError(err, 'url-import');
+        setUrlImportStatus('error', classified, () => importRecipeFromWebUrl(cleanUrl));
+        showToast(`${classified.title} : ${classified.message}`, "error");
     } finally {
         if (importBtn) {
             importBtn.disabled = false;
@@ -1722,10 +2303,24 @@ async function importRecipeFromWebUrl(rawUrl) {
 
 async function fetchImageAsBlob(imageUrl) {
     if (!imageUrl) return null;
+
+    // 1. Priorité à l'Edge Function Supabase si disponible
+    if (edgeProxyState.available) {
+        try {
+            const data = await callEdgeProxy({ action: 'fetch-image', url: imageUrl }, 5000);
+            if (data && data.dataUrl) {
+                const res = await fetch(data.dataUrl);
+                const blob = await res.blob();
+                if (blob && blob.type.startsWith('image/')) return blob;
+            }
+        } catch {}
+    }
+
+    // 2. Repli proxy public avec timeout strict 3.5s
     let timer = null;
     try {
         const controller = new AbortController();
-        timer = setTimeout(() => controller.abort(), 3500); // 3.5s max pour l'image
+        timer = setTimeout(() => controller.abort(), 3500);
         const proxied = `https://api.allorigins.win/raw?url=${encodeURIComponent(imageUrl)}`;
         const res = await fetch(proxied, { signal: controller.signal });
         if (res.ok) {
@@ -1745,12 +2340,15 @@ async function fetchImageAsBlob(imageUrl) {
 async function runGeminiVisionOcr() {
     let apiKey = getGeminiApiKey();
 
-    if (!apiKey) {
-        await syncCloudApiKey();
-        apiKey = getGeminiApiKey();
+    if (!edgeProxyState.hasServerKey && !apiKey) {
+        await checkEdgeProxyHealth();
+        if (!edgeProxyState.hasServerKey) {
+            await syncCloudApiKey();
+            apiKey = getGeminiApiKey();
+        }
     }
 
-    if (!apiKey) {
+    if (!edgeProxyState.hasServerKey && !apiKey) {
         showToast("Veuillez renseigner votre clé gratuite Google Gemini pour transcrire le manuscrit.", "info");
         openAiSettingsModal();
         return;
@@ -1765,11 +2363,21 @@ async function runGeminiVisionOcr() {
     const progressBar = document.getElementById('ocrProgressBar');
     const statusMsg = document.getElementById('ocrStatusMsg');
     const noteElem = document.getElementById('ocrEngineNote');
+    const scannerErrBox = document.getElementById('scannerErrorBox');
+
+    if (scannerErrBox) {
+        scannerErrBox.classList.add('hidden');
+        scannerErrBox.innerHTML = '';
+    }
 
     progressContainer.classList.remove('hidden');
     progressBar.style.width = '20%';
     statusMsg.textContent = "Préparation des scans pour l'IA Gemini...";
-    if (noteElem) noteElem.textContent = "Lecture et déchiffrement culinaire via l'IA Google Gemini Vision...";
+    if (noteElem) {
+        noteElem.textContent = edgeProxyState.hasServerKey
+            ? "Lecture et déchiffrement via Google Gemini (mode sécurisé serveur)..."
+            : "Lecture et déchiffrement culinaire via l'IA Google Gemini Vision...";
+    }
 
     try {
         let base64Images = [];
@@ -1851,7 +2459,14 @@ async function runGeminiVisionOcr() {
 
     } catch (err) {
         console.error("Erreur Gemini Vision:", err);
-        showToast(`Erreur IA : ${err.message || 'Impossible de lire la page'}.`, "error");
+        const classified = classifyAppError(err, 'scanner-ocr');
+        if (scannerErrBox) {
+            renderInlineError(scannerErrBox, classified, {
+                onRetry: () => runGeminiVisionOcr(),
+                onDismiss: () => scannerErrBox.classList.add('hidden')
+            });
+        }
+        showToast(`${classified.title} : ${classified.message}`, "error");
     } finally {
         setTimeout(() => {
             progressContainer.classList.add('hidden');
@@ -2415,6 +3030,7 @@ function resetRecipeForm() {
 
     document.getElementById('recipeForm').reset();
     document.getElementById('modalTitle').textContent = "Ajouter une recette";
+    setUrlImportStatus('hidden');
     renderFormImagePreviews();
     switchFormTab('text-tab');
 }
@@ -2422,50 +3038,65 @@ function resetRecipeForm() {
 /* ============================================================ */
 /* 7. CHARGEMENT ET AFFICHAGE DES RECETTES                      */
 /* ============================================================ */
+function renderRecipeSkeletons(count = 6) {
+    return Array.from({ length: count }).map(() => `
+        <div class="recipe-card recipe-card-skeleton" aria-hidden="true">
+            <div class="skeleton-cover"></div>
+            <div class="recipe-card-body">
+                <div class="skeleton-line short"></div>
+                <div class="skeleton-line title"></div>
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line medium"></div>
+            </div>
+        </div>
+    `).join('');
+}
+
 async function loadRecipes() {
     const recipesGrid = document.getElementById('recipesGrid');
-    const countBadge = document.getElementById('recipesCount');
 
     if (!supabaseClient) {
-        recipesGrid.innerHTML = `
-            <div style="grid-column: 1/-1; text-align: center; color: var(--accent); padding: 3rem;">
-                <i class="fa-solid fa-triangle-exclamation" style="font-size: 2.5rem; margin-bottom: 1rem;"></i>
-                <p>Connexion à la base de recettes impossible. Vérifiez votre connexion internet.</p>
-            </div>`;
+        recipesGrid.innerHTML = `<div id="recipesLoadErrorBox" style="grid-column: 1/-1;"></div>`;
+        renderInlineError(document.getElementById('recipesLoadErrorBox'), classifyAppError(new Error('supabase missing'), 'db'), {
+            onRetry: () => loadRecipes()
+        });
         return;
     }
 
-    recipesGrid.innerHTML = `
-        <div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 3rem;">
-            <i class="fa-solid fa-spinner fa-spin" style="font-size: 2.5rem; margin-bottom: 1rem; color: var(--accent);"></i>
-            <p>Chargement de vos recettes...</p>
-        </div>`;
+    recipesGrid.innerHTML = renderRecipeSkeletons(6);
 
-    const { data, error } = await supabaseClient
-        .from('recipes')
-        .select('*')
-        .order('created_at', { ascending: false });
+    try {
+        const { data, error } = await supabaseClient
+            .from('recipes')
+            .select('*')
+            .order('created_at', { ascending: false });
 
-    if (error) {
+        if (error) throw error;
+
+        hasLegacyCloudKey = (data || []).some(r => r.type === 'system_config' || r.title === '__APP_CONFIG__');
+        updateAiKeyStatusUI();
+
+        currentRecipes = (data || [])
+            .filter(r => r.type !== 'system_config' && r.title !== '__APP_CONFIG__')
+            .map(r => {
+                if (r.url) {
+                    const cleanUrl = normalizeRecipeUrl(r.url);
+                    if (cleanUrl !== r.url) {
+                        r.url = cleanUrl;
+                        // Réparer automatiquement en arrière-plan le lien malformé dans Supabase
+                        supabaseClient.from('recipes').update({ url: cleanUrl }).eq('id', r.id).then(() => {});
+                    }
+                }
+                return r;
+            });
+        renderRecipes();
+    } catch (error) {
         console.error("Erreur chargement Supabase:", error);
-        recipesGrid.innerHTML = `<p style="grid-column: 1/-1; text-align: center; color: var(--accent);">Erreur : ${error.message}</p>`;
-        return;
+        recipesGrid.innerHTML = `<div id="recipesLoadErrorBox" style="grid-column: 1/-1;"></div>`;
+        renderInlineError(document.getElementById('recipesLoadErrorBox'), classifyAppError(error, 'db'), {
+            onRetry: () => loadRecipes()
+        });
     }
-
-    currentRecipes = (data || [])
-        .filter(r => r.type !== 'system_config' && r.title !== '__APP_CONFIG__')
-        .map(r => {
-        if (r.url) {
-            const cleanUrl = normalizeRecipeUrl(r.url);
-            if (cleanUrl !== r.url) {
-                r.url = cleanUrl;
-                // Réparer automatiquement en arrière-plan le lien malformé dans Supabase
-                supabaseClient.from('recipes').update({ url: cleanUrl }).eq('id', r.id).then(() => {});
-            }
-        }
-        return r;
-    });
-    renderRecipes();
 }
 
 function renderRecipes() {
@@ -2507,9 +3138,9 @@ function renderRecipes() {
 
     if (filtered.length === 0) {
         recipesGrid.innerHTML = `
-            <div style="grid-column: 1/-1; text-align: center; color: var(--text-muted); padding: 4rem 1rem;">
-                <i class="fa-solid fa-book-open" style="font-size: 3rem; margin-bottom: 1rem; opacity: 0.4;"></i>
-                <p style="font-size: 1.1rem; margin-bottom: 0.5rem;">Aucune recette ne correspond à votre recherche.</p>
+            <div class="empty-recipes-state">
+                <i class="fa-solid fa-book-open"></i>
+                <p>Aucune recette ne correspond à votre recherche.</p>
                 <small>Essayez un autre mot-clé ou ajoutez une nouvelle recette !</small>
             </div>`;
         return;
@@ -2522,60 +3153,79 @@ function renderRecipes() {
         'boisson': '🍹 Boisson'
     };
 
+    const typeIcons = {
+        'entree': 'fa-leaf',
+        'plat': 'fa-utensils',
+        'dessert': 'fa-cake-candles',
+        'boisson': 'fa-martini-glass-citrus'
+    };
+
     filtered.forEach(recipe => {
         const card = document.createElement('div');
         card.className = 'recipe-card';
 
+        const safeType = ['entree', 'plat', 'dessert', 'boisson'].includes(recipe.type) ? recipe.type : 'plat';
+        const safeTitle = escapeHtml(recipe.title);
         const images = getRecipeImages(recipe);
         const pageCount = images.length;
         const isScan = (recipe.keywords && recipe.keywords.some(k => k.toLowerCase().includes('scan') || k.toLowerCase().includes('manuscrit'))) ||
             (!recipe.content && pageCount > 0);
 
-        let mediaHTML = '';
+        let coverHTML = '';
         if (pageCount > 0) {
-            mediaHTML = `
-                <div class="recipe-media-preview" title="Cliquer pour voir la recette">
-                    <img src="${images[0]}" class="recipe-image-thumb" alt="${recipe.title}">
+            coverHTML = `
+                <div class="recipe-card-cover recipe-media-preview" title="Cliquer pour voir la recette">
+                    <img src="${images[0]}" class="recipe-image-thumb" alt="${safeTitle}" loading="lazy">
+                    <div class="cover-bottom-fade"></div>
                     ${pageCount > 1 ? `<span class="pages-count-badge"><i class="fa-solid fa-copy"></i> ${pageCount} pages</span>` : ''}
                     <div class="media-hover-overlay">
                         <i class="fa-solid fa-magnifying-glass-plus"></i>
                     </div>
                 </div>`;
+        } else {
+            const catIcon = isScan ? 'fa-signature' : (typeIcons[safeType] || 'fa-utensils');
+            coverHTML = `
+                <div class="recipe-card-cover recipe-cover-placeholder cat-${safeType} recipe-media-preview" title="Cliquer pour voir la recette">
+                    <i class="fa-solid ${catIcon}"></i>
+                </div>`;
         }
 
         let keywordsHTML = '';
         if (recipe.keywords && recipe.keywords.length > 0) {
-            keywordsHTML = recipe.keywords.slice(0, 4).map(k => `<span class="keyword-tag">${k}</span>`).join('');
+            keywordsHTML = recipe.keywords.slice(0, 4).map(k => `<span class="keyword-tag">${escapeHtml(k)}</span>`).join('');
         }
 
         const scanBadgeLabel = pageCount > 1 ? `Manuscrit (${pageCount} p.)` : 'Manuscrit / Scan';
         const isFav = favoriteRecipeIds.has(String(recipe.id));
+        const previewRaw = recipe.content
+            ? recipe.content.replace(/INGR[ÉE]DIENTS[^:\n]*:\s*/i, '')
+            : (recipe.url ? '🔗 Recette importée depuis le web' : `📜 Recette manuscrite (${pageCount} page${pageCount > 1 ? 's' : ''})`);
 
         card.innerHTML = `
             <button type="button" class="fav-btn-card ${isFav ? 'active' : ''}" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">
                 <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
             </button>
 
-            <div class="card-badges">
-                <span class="recipe-type">${typeLabels[recipe.type] || recipe.type}</span>
-                ${isScan ? `<span class="recipe-scan-tag"><i class="fa-solid fa-signature"></i> ${scanBadgeLabel}</span>` : ''}
-            </div>
+            ${coverHTML}
 
-            <h3 class="recipe-title" style="cursor:pointer;" title="Voir la recette">${recipe.title}</h3>
+            <div class="recipe-card-body">
+                <div class="card-badges">
+                    <span class="recipe-type type-${safeType}">${typeLabels[safeType] || safeType}</span>
+                    ${isScan ? `<span class="recipe-scan-tag"><i class="fa-solid fa-signature"></i> ${scanBadgeLabel}</span>` : ''}
+                </div>
 
-            ${mediaHTML}
+                <h3 class="recipe-title" style="cursor:pointer;" title="Voir la recette">${safeTitle}</h3>
 
-            ${keywordsHTML ? `<div class="recipe-keywords">${keywordsHTML}</div>` : ''}
+                ${keywordsHTML ? `<div class="recipe-keywords">${keywordsHTML}</div>` : ''}
 
-            <p class="recipe-preview" style="cursor:pointer;" title="Voir la recette">
-                ${recipe.content ? recipe.content : (recipe.url ? '🔗 Recette via lien externe' : `📜 Recette manuscrite (${pageCount} page${pageCount > 1 ? 's' : ''})`)}
-            </p>
+                <p class="recipe-preview" style="cursor:pointer;" title="Voir la recette">${escapeHtml(previewRaw)}</p>
 
-            <div class="recipe-actions">
-                <button class="btn ghost-btn view-btn"><i class="fa-solid fa-eye"></i> Voir</button>
-                <button class="icon-btn edit-btn" title="Modifier"><i class="fa-solid fa-pen"></i></button>
-                ${recipe.url ? `<a href="${normalizeRecipeUrl(recipe.url)}" target="_blank" rel="noopener noreferrer" class="icon-btn" title="Ouvrir le lien web"><i class="fa-solid fa-external-link-alt"></i></a>` : ''}
-                <button class="icon-btn delete-btn" title="Supprimer" style="color: #f43f5e; margin-left: auto;"><i class="fa-solid fa-trash"></i></button>
+                <div class="recipe-actions">
+                    <button class="btn ghost-btn view-btn"><i class="fa-solid fa-eye"></i> Voir</button>
+                    <button class="icon-btn edit-btn" title="Modifier"><i class="fa-solid fa-pen"></i></button>
+                    ${recipe.url ? `<a href="${escapeHtml(normalizeRecipeUrl(recipe.url))}" target="_blank" rel="noopener noreferrer" class="icon-btn" title="Ouvrir le lien web"><i class="fa-solid fa-external-link-alt"></i></a>` : ''}
+                    <button class="icon-btn delete-btn" title="Supprimer" style="color: var(--accent); margin-left: auto;"><i class="fa-solid fa-trash"></i></button>
+                </div>
             </div>
         `;
 
@@ -2696,7 +3346,7 @@ function openViewModal(recipe) {
     }
 
     if (recipe.keywords && recipe.keywords.length > 0) {
-        keywordsElem.innerHTML = recipe.keywords.map(k => `<span class="keyword-tag">${k}</span>`).join('');
+        keywordsElem.innerHTML = recipe.keywords.map(k => `<span class="keyword-tag">${escapeHtml(k)}</span>`).join('');
         keywordsElem.style.display = 'flex';
     } else {
         keywordsElem.innerHTML = '';
@@ -2767,7 +3417,7 @@ function openViewModal(recipe) {
         const ingredientsHtml = renderStructuredIngredientsHtml(ingredients, currentRecipePortions, activeRecipeBasePortions);
 
         const instructionsHtml = instructions && instructions.length > 0
-            ? `<div class="recipe-instructions-section"><h4 style="color:#fda4af; margin: 1.25rem 0 0.5rem 0;"><i class="fa-solid fa-list-ol"></i> Préparation :</h4><ol style="padding-left: 1.3rem; line-height: 1.7;">${instructions.map(inst => `<li style="margin-bottom:0.5rem;">${inst}</li>`).join('')}</ol></div>`
+            ? `<div class="recipe-instructions-section"><h4 class="recipe-section-title"><i class="fa-solid fa-list-ol"></i> Préparation :</h4><ol class="recipe-steps-list">${instructions.map(inst => `<li><span>${escapeHtml(inst)}</span></li>`).join('')}</ol></div>`
             : '';
 
         contentHTML += `
@@ -2936,6 +3586,7 @@ function openEditModal(recipe) {
     document.getElementById('recipeKeywords').value = recipe.keywords ? recipe.keywords.join(', ') : '';
     document.getElementById('recipeContent').value = recipe.content || '';
     document.getElementById('recipeUrl').value = recipe.url ? normalizeRecipeUrl(recipe.url) : '';
+    setUrlImportStatus('hidden');
 
     renderFormImagePreviews();
 
@@ -3109,10 +3760,10 @@ function renderStructuredIngredientsHtml(ingredients, currentPortions, basePorti
     if (!ingredients || ingredients.length === 0) return '';
 
     return `
-        <h4 style="color:#fda4af; margin-bottom: 0.5rem;"><i class="fa-solid fa-mortar-pestle"></i> Ingrédients (${currentPortions} pers.) :</h4>
+        <h4 class="recipe-section-title"><i class="fa-solid fa-mortar-pestle"></i> Ingrédients (${currentPortions} pers.) :</h4>
         <ul class="recipe-ingredients-list">
             ${ingredients.map((ing, idx) => {
-                const scaledText = scaleIngredientAmount(ing, currentPortions, basePortions);
+                const scaledText = escapeHtml(scaleIngredientAmount(ing, currentPortions, basePortions));
                 return `
                     <li class="recipe-ingredient-item" data-idx="${idx}">
                         <input type="checkbox" id="ing_chk_${idx}">
