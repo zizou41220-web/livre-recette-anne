@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=16">
+    <link rel="stylesheet" href="style.css?v=17">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -77,27 +77,41 @@
 
             <!-- Search & Filters -->
             <div class="search-filter-bar">
-                <div class="search-box">
-                    <i class="fa-solid fa-magnifying-glass search-icon"></i>
-                    <input type="text" id="searchInput" placeholder="Rechercher une recette, un ingrédient (ex: chocolat, cannelle, pommes)...">
-                    <button id="clearSearchBtn" class="clear-search hidden" title="Effacer la recherche">&times;</button>
+                <div class="search-top-row">
+                    <div class="search-box">
+                        <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                        <input type="text" id="searchInput" placeholder="Rechercher une recette, un ingrédient (ex: chocolat, cannelle, pommes)...">
+                        <button id="clearSearchBtn" class="clear-search hidden" title="Effacer la recherche">&times;</button>
+                    </div>
+                    <button type="button" id="randomRecipeBtn" class="btn ghost-btn random-idea-btn" title="Tirer une recette au hasard pour ce soir">
+                        <i class="fa-solid fa-dice"></i>
+                        <span>Idée du jour</span>
+                    </button>
                 </div>
 
-                <div class="filters-row">
-                    <select id="typeFilter" aria-label="Filtrer par type de plat">
-                        <option value="all">🍽️ Tous les types</option>
-                        <option value="entree">🥗 Entrée</option>
-                        <option value="plat">🍲 Plat principal</option>
-                        <option value="dessert">🍰 Dessert</option>
-                        <option value="boisson">🍹 Boisson</option>
-                    </select>
-
-                    <button id="filterFavOnlyBtn" class="filter-chip" title="Afficher uniquement les recettes favorites (Coup de cœur)">
-                        <i class="fa-solid fa-heart" style="color: #f43f5e;"></i> Favoris (<span id="favFilterCount">0</span>)
+                <input type="hidden" id="typeFilter" value="all">
+                <div class="category-pills-bar" role="tablist" aria-label="Filtrer par catégorie de recette">
+                    <button type="button" class="cat-pill active" data-cat="all">
+                        🍽️ Tout <span class="pill-count" id="catCountAll">0</span>
                     </button>
-
+                    <button type="button" class="cat-pill" data-cat="entree">
+                        🥗 Entrées <span class="pill-count" id="catCountEntree">0</span>
+                    </button>
+                    <button type="button" class="cat-pill" data-cat="plat">
+                        🍲 Plats <span class="pill-count" id="catCountPlat">0</span>
+                    </button>
+                    <button type="button" class="cat-pill" data-cat="dessert">
+                        🍰 Desserts <span class="pill-count" id="catCountDessert">0</span>
+                    </button>
+                    <button type="button" class="cat-pill" data-cat="boisson">
+                        🍹 Boissons <span class="pill-count" id="catCountBoisson">0</span>
+                    </button>
+                    <span class="pills-divider" aria-hidden="true"></span>
+                    <button id="filterFavOnlyBtn" class="filter-chip" title="Afficher uniquement les recettes favorites (Coup de cœur)">
+                        <i class="fa-solid fa-heart" style="color: #f43f5e;"></i> Favoris <span class="pill-count" id="favFilterCount">0</span>
+                    </button>
                     <button id="filterScanOnlyBtn" class="filter-chip" title="Afficher uniquement les scans et recettes manuscrites">
-                        <i class="fa-solid fa-file-pen"></i> Scans manuscrits
+                        <i class="fa-solid fa-file-pen"></i> Manuscrits <span class="pill-count" id="scanFilterCount">0</span>
                     </button>
                 </div>
             </div>
@@ -108,7 +122,7 @@
             <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div style="display: flex; align-items: center; gap: 0.75rem;">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v16 Pro
+                    <i class="fa-solid fa-code-branch"></i> v17 Pro
                 </span>
                 <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -306,6 +320,7 @@
     <div id="viewRecipeModal" class="modal hidden" role="dialog" aria-modal="true">
         <div class="modal-content glass-panel view-recipe-modal-content">
             <span class="close-btn view-close-btn">&times;</span>
+            <div id="viewHeroBanner" class="view-hero-banner hidden"></div>
             
             <div class="view-header">
                 <div>
@@ -743,6 +758,11 @@ PRÉPARATION :
         </div>
     </div>
 
+    <!-- Bouton flottant Haut de page -->
+    <button type="button" id="backToTopBtn" class="back-to-top-btn hidden" title="Remonter en haut de la page" aria-label="Remonter en haut">
+        <i class="fa-solid fa-arrow-up"></i>
+    </button>
+
     <!-- Toast Notifications -->
     <div id="toastContainer" class="toast-container"></div>
 
@@ -752,6 +772,6 @@ PRÉPARATION :
     <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <!-- Main Application Logic -->
-    <script src="app.js?v=16"></script>
+    <script src="app.js?v=17"></script>
 </body>
 </html>

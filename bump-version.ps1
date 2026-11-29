@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Incrémente automatiquement le numéro de version PWA (vXX) dans index.html, app.js et sw.js.
 .EXAMPLE

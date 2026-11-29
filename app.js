@@ -34,7 +34,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=16')
+        navigator.serviceWorker.register('./sw.js?v=17')
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -78,6 +78,7 @@ let formPreviewObjectUrls = [];      // ObjectURLs temporaires à nettoyer pour 
 let viewRecipeActiveImages = [];
 let currentViewPageIndex = 0;
 let currentZoom = 1;
+let lastPoppedFavId = null;
 
 document.addEventListener('DOMContentLoaded', () => {
     initApp();
@@ -99,6 +100,7 @@ function initApp() {
     setupGroceryModal();
     setupCookMode();
     setupImportPortionsSelector();
+    setupBackToTopButton();
 
     updateAiKeyStatusUI();
     updateGroceryCountBadge();
@@ -117,6 +119,32 @@ function escapeHtml(str) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+function highlightSearchTerm(text, term) {
+    const safeText = escapeHtml(text);
+    if (!term) return safeText;
+    const escapedTerm = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!escapedTerm) return safeText;
+    try {
+        const re = new RegExp(`(${escapedTerm})`, 'gi');
+        return safeText.replace(re, '<mark class="search-highlight">$1</mark>');
+    } catch {
+        return safeText;
+    }
+}
+
+function setupBackToTopButton() {
+    const btn = document.getElementById('backToTopBtn');
+    if (!btn) return;
+
+    window.addEventListener('scroll', () => {
+        btn.classList.toggle('hidden', window.scrollY < 350);
+    }, { passive: true });
+
+    btn.addEventListener('click', () => {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
 }
 
 function applyTheme(theme) {
@@ -594,12 +622,11 @@ function setupNavigationAndModals() {
         mobHomeBtn.addEventListener('click', () => {
             window.scrollTo({ top: 0, behavior: 'smooth' });
             document.getElementById('searchInput').value = '';
-            document.getElementById('typeFilter').value = 'all';
             scanFilterOnly = false;
             favFilterOnly = false;
             document.getElementById('filterScanOnlyBtn').classList.remove('active');
             document.getElementById('filterFavOnlyBtn').classList.remove('active');
-            renderRecipes();
+            setActiveCategoryFilter('all');
         });
     }
 
@@ -3089,6 +3116,7 @@ async function loadRecipes() {
                 }
                 return r;
             });
+        updateCategoryCountsUI();
         renderRecipes();
     } catch (error) {
         console.error("Erreur chargement Supabase:", error);
@@ -3099,23 +3127,13 @@ async function loadRecipes() {
     }
 }
 
-function renderRecipes() {
-    const recipesGrid = document.getElementById('recipesGrid');
+function getFilteredRecipesList() {
     const searchInput = document.getElementById('searchInput');
     const typeFilter = document.getElementById('typeFilter');
-    const countBadge = document.getElementById('recipesCount');
-    const clearSearchBtn = document.getElementById('clearSearchBtn');
+    const searchTerm = (searchInput ? searchInput.value : '').toLowerCase().trim();
+    const filterType = typeFilter ? typeFilter.value : 'all';
 
-    const searchTerm = searchInput.value.toLowerCase().trim();
-    const filterType = typeFilter.value;
-
-    if (searchTerm) {
-        clearSearchBtn.classList.remove('hidden');
-    } else {
-        clearSearchBtn.classList.add('hidden');
-    }
-
-    const filtered = currentRecipes.filter(recipe => {
+    return currentRecipes.filter(recipe => {
         const matchesSearch = !searchTerm ||
             recipe.title.toLowerCase().includes(searchTerm) ||
             (recipe.keywords && recipe.keywords.some(k => k.toLowerCase().includes(searchTerm))) ||
@@ -3131,6 +3149,25 @@ function renderRecipes() {
 
         return matchesSearch && matchesType && matchesScanFilter && matchesFavFilter;
     });
+}
+
+function renderRecipes() {
+    const recipesGrid = document.getElementById('recipesGrid');
+    const searchInput = document.getElementById('searchInput');
+    const countBadge = document.getElementById('recipesCount');
+    const clearSearchBtn = document.getElementById('clearSearchBtn');
+
+    updateCategoryCountsUI();
+
+    const searchTerm = (searchInput ? searchInput.value : '').toLowerCase().trim();
+
+    if (searchTerm) {
+        clearSearchBtn.classList.remove('hidden');
+    } else {
+        clearSearchBtn.classList.add('hidden');
+    }
+
+    const filtered = getFilteredRecipesList();
 
     countBadge.innerHTML = `<i class="fa-solid fa-book"></i> <strong>${filtered.length}</strong> recette${filtered.length > 1 ? 's' : ''}`;
 
@@ -3160,16 +3197,20 @@ function renderRecipes() {
         'boisson': 'fa-martini-glass-citrus'
     };
 
+    const poppedId = lastPoppedFavId;
+    lastPoppedFavId = null;
+
     filtered.forEach(recipe => {
         const card = document.createElement('div');
-        card.className = 'recipe-card';
-
         const safeType = ['entree', 'plat', 'dessert', 'boisson'].includes(recipe.type) ? recipe.type : 'plat';
         const safeTitle = escapeHtml(recipe.title);
+        const highlightedTitle = highlightSearchTerm(recipe.title, searchTerm);
         const images = getRecipeImages(recipe);
         const pageCount = images.length;
         const isScan = (recipe.keywords && recipe.keywords.some(k => k.toLowerCase().includes('scan') || k.toLowerCase().includes('manuscrit'))) ||
             (!recipe.content && pageCount > 0);
+
+        card.className = isScan ? 'recipe-card is-manuscript' : 'recipe-card';
 
         let coverHTML = '';
         if (pageCount > 0) {
@@ -3177,6 +3218,7 @@ function renderRecipes() {
                 <div class="recipe-card-cover recipe-media-preview" title="Cliquer pour voir la recette">
                     <img src="${images[0]}" class="recipe-image-thumb" alt="${safeTitle}" loading="lazy">
                     <div class="cover-bottom-fade"></div>
+                    ${isScan ? '<span class="manuscript-corner-stamp"><i class="fa-solid fa-feather-pointed"></i> Carnet</span>' : ''}
                     ${pageCount > 1 ? `<span class="pages-count-badge"><i class="fa-solid fa-copy"></i> ${pageCount} pages</span>` : ''}
                     <div class="media-hover-overlay">
                         <i class="fa-solid fa-magnifying-glass-plus"></i>
@@ -3187,6 +3229,7 @@ function renderRecipes() {
             coverHTML = `
                 <div class="recipe-card-cover recipe-cover-placeholder cat-${safeType} recipe-media-preview" title="Cliquer pour voir la recette">
                     <i class="fa-solid ${catIcon}"></i>
+                    ${isScan ? '<span class="manuscript-corner-stamp"><i class="fa-solid fa-feather-pointed"></i> Carnet</span>' : ''}
                 </div>`;
         }
 
@@ -3197,12 +3240,13 @@ function renderRecipes() {
 
         const scanBadgeLabel = pageCount > 1 ? `Manuscrit (${pageCount} p.)` : 'Manuscrit / Scan';
         const isFav = favoriteRecipeIds.has(String(recipe.id));
+        const shouldPop = poppedId && poppedId === String(recipe.id) && isFav;
         const previewRaw = recipe.content
             ? recipe.content.replace(/INGR[ÉE]DIENTS[^:\n]*:\s*/i, '')
             : (recipe.url ? '🔗 Recette importée depuis le web' : `📜 Recette manuscrite (${pageCount} page${pageCount > 1 ? 's' : ''})`);
 
         card.innerHTML = `
-            <button type="button" class="fav-btn-card ${isFav ? 'active' : ''}" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">
+            <button type="button" class="fav-btn-card ${isFav ? 'active' : ''} ${shouldPop ? 'heart-pop' : ''}" title="${isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">
                 <i class="${isFav ? 'fa-solid' : 'fa-regular'} fa-heart"></i>
             </button>
 
@@ -3214,7 +3258,7 @@ function renderRecipes() {
                     ${isScan ? `<span class="recipe-scan-tag"><i class="fa-solid fa-signature"></i> ${scanBadgeLabel}</span>` : ''}
                 </div>
 
-                <h3 class="recipe-title" style="cursor:pointer;" title="Voir la recette">${safeTitle}</h3>
+                <h3 class="recipe-title" style="cursor:pointer;" title="Voir la recette">${highlightedTitle}</h3>
 
                 ${keywordsHTML ? `<div class="recipe-keywords">${keywordsHTML}</div>` : ''}
 
@@ -3303,6 +3347,11 @@ function openViewModal(recipe) {
             const nowFav = favoriteRecipeIds.has(String(recipe.id));
             viewFavBtn.classList.toggle('active', nowFav);
             viewFavBtn.innerHTML = nowFav ? '<i class="fa-solid fa-heart" style="color:#f43f5e;"></i>' : '<i class="fa-regular fa-heart"></i>';
+            if (nowFav) {
+                viewFavBtn.classList.remove('heart-pop');
+                void viewFavBtn.offsetWidth;
+                viewFavBtn.classList.add('heart-pop');
+            }
         };
     }
 
@@ -3360,19 +3409,50 @@ function openViewModal(recipe) {
         pagesNav.classList.add('hidden');
     }
 
+    // Bannière photo panoramique pour les recettes non manuscrites avec 1 photo culinaire
+    const heroBanner = document.getElementById('viewHeroBanner');
+    const modalDialog = viewModal ? viewModal.querySelector('.view-recipe-modal-content') : null;
+    const useHeroBanner = viewRecipeActiveImages.length === 1 && !isScan;
+
+    if (heroBanner) {
+        if (useHeroBanner) {
+            heroBanner.innerHTML = `
+                <img src="${viewRecipeActiveImages[0]}" alt="${escapeHtml(recipe.title)}">
+                <div class="view-hero-gradient"></div>
+                <button type="button" id="openHeroZoomBtn" class="btn ghost-btn mini-btn hero-zoom-btn" title="Ouvrir le visualiseur HD et zoomer">
+                    <i class="fa-solid fa-magnifying-glass-plus"></i> Zoom HD
+                </button>
+            `;
+            heroBanner.classList.remove('hidden');
+            if (modalDialog) modalDialog.classList.add('has-hero');
+        } else {
+            heroBanner.innerHTML = '';
+            heroBanner.classList.add('hidden');
+            if (modalDialog) modalDialog.classList.remove('has-hero');
+        }
+    }
+
     let contentHTML = '';
 
     const isPlaceholderScanText = recipe.content && /^Recette conservée au format scan manuscrit/i.test(recipe.content.trim());
 
     if (viewRecipeActiveImages.length > 0) {
         const printAllImagesHTML = viewRecipeActiveImages
-            .map((imgUrl, idx) => `<img src="${imgUrl}" class="print-page-image" alt="${recipe.title} - Page ${idx + 1}">`)
+            .map((imgUrl, idx) => `<img src="${imgUrl}" class="print-page-image" alt="${escapeHtml(recipe.title)} - Page ${idx + 1}">`)
             .join('');
 
+        const thumbsStripHTML = viewRecipeActiveImages.length > 1
+            ? `<div id="viewThumbnailsStrip" class="view-thumbnails-strip">${viewRecipeActiveImages.map((imgUrl, idx) => `
+                <button type="button" class="view-thumb-btn ${idx === 0 ? 'active' : ''}" data-page-idx="${idx}" title="Page ${idx + 1}">
+                    <img src="${imgUrl}" alt="Page ${idx + 1}">
+                    <span>P.${idx + 1}</span>
+                </button>`).join('')}</div>`
+            : '';
+
         contentHTML += `
-            <div class="scan-hd-viewer-container">
+            <div id="viewHdViewerContainer" class="scan-hd-viewer-container ${isScan ? 'manuscript-viewer' : ''} ${useHeroBanner ? 'hidden' : ''}">
                 <div class="scan-toolbar">
-                    <span id="viewerPageTitle"><i class="fa-solid fa-magnifying-glass"></i> Visualiseur HD</span>
+                    <span id="viewerPageTitle"><i class="fa-solid fa-magnifying-glass"></i> ${isScan ? 'Carnet manuscrit HD' : 'Visualiseur HD'}</span>
                     <div style="display: flex; gap: 0.5rem; align-items: center;">
                         <button type="button" class="icon-control-btn" id="zoomOutBtn" title="Dézoomer"><i class="fa-solid fa-minus"></i></button>
                         <span id="zoomLevelDisplay" style="font-size: 0.8rem; min-width: 45px; text-align: center;">100%</span>
@@ -3381,15 +3461,16 @@ function openViewModal(recipe) {
                     </div>
                 </div>
                 <div class="zoom-viewport" id="zoomViewport">
-                    <img src="${viewRecipeActiveImages[0]}" id="hdZoomImage" class="zoom-image" alt="${recipe.title}">
+                    <img src="${viewRecipeActiveImages[0]}" id="hdZoomImage" class="zoom-image" alt="${escapeHtml(recipe.title)}">
                 </div>
+                ${thumbsStripHTML}
             </div>
             <div class="print-only-pages">${printAllImagesHTML}</div>`;
     } else if (isScan || isPlaceholderScanText) {
         contentHTML += `
             <div style="background: rgba(245, 158, 11, 0.1); border: 1px dashed rgba(245, 158, 11, 0.4); border-radius: var(--radius-md); padding: 2rem 1.5rem; text-align: center; margin-bottom: 1.5rem;">
                 <i class="fa-solid fa-camera-retro" style="font-size: 2.5rem; color: #fde68a; margin-bottom: 0.75rem;"></i>
-                <h3 style="color: #fff; font-size: 1.1rem; margin-bottom: 0.4rem;">Aucune image de scan enregistrée sur cette fiche</h3>
+                <h3 style="color: var(--text-heading); font-size: 1.1rem; margin-bottom: 0.4rem;">Aucune image de scan enregistrée sur cette fiche</h3>
                 <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.25rem;">Cette recette a été créée sans son image (suite à l'ancien bug d'enregistrement). Vous pouvez lui associer sa photo dès maintenant :</p>
                 <button type="button" id="attachMissingScanBtn" class="btn scan-btn">
                     <i class="fa-solid fa-camera"></i> Scanner / Ajouter la photo de cette recette
@@ -3398,7 +3479,7 @@ function openViewModal(recipe) {
     }
 
     if (recipe.content && !isPlaceholderScanText) {
-        // Préparer les données pour le calculateur de portions
+        // Préparer les données pour le calculateur de portions et la mise en page Magazine
         const { basePortions, ingredients, instructions } = parseRecipeContentIntoStructured(recipe.content);
         activeRecipeBasePortions = basePortions || 4;
         currentRecipePortions = activeRecipeBasePortions;
@@ -3415,27 +3496,55 @@ function openViewModal(recipe) {
         `;
 
         const ingredientsHtml = renderStructuredIngredientsHtml(ingredients, currentRecipePortions, activeRecipeBasePortions);
+        const hasTwoCols = ingredients.length > 0 && instructions && instructions.length > 0;
 
         const instructionsHtml = instructions && instructions.length > 0
-            ? `<div class="recipe-instructions-section"><h4 class="recipe-section-title"><i class="fa-solid fa-list-ol"></i> Préparation :</h4><ol class="recipe-steps-list">${instructions.map(inst => `<li><span>${escapeHtml(inst)}</span></li>`).join('')}</ol></div>`
+            ? `<div class="recipe-instructions-section recipe-steps-card"><h4 class="recipe-section-title"><i class="fa-solid fa-list-ol"></i> Préparation :</h4><ol class="recipe-steps-list">${instructions.map(inst => `<li><span>${escapeHtml(inst)}</span></li>`).join('')}</ol></div>`
             : '';
 
-        contentHTML += `
-            <div class="recipe-text-body">
-                ${portionsHtml}
-                <div id="recipeIngredientsContainer">
-                    ${ingredientsHtml}
+        if (hasTwoCols) {
+            contentHTML += `
+                <div class="recipe-magazine-layout two-cols">
+                    <aside class="recipe-ingredients-card">
+                        ${portionsHtml}
+                        <div id="recipeIngredientsContainer">
+                            ${ingredientsHtml}
+                        </div>
+                        <div id="ingredientsProgressMini" class="ingredients-progress-mini"></div>
+                    </aside>
+                    ${instructionsHtml}
                 </div>
-                ${instructionsHtml}
-            </div>
-        `;
+            `;
+        } else {
+            contentHTML += `
+                <div class="recipe-text-body recipe-magazine-layout">
+                    ${portionsHtml}
+                    <div id="recipeIngredientsContainer">
+                        ${ingredientsHtml}
+                    </div>
+                    <div id="ingredientsProgressMini" class="ingredients-progress-mini"></div>
+                    ${instructionsHtml}
+                </div>
+            `;
+        }
     }
 
     if (recipe.url) {
-        contentHTML += `<a href="${normalizeRecipeUrl(recipe.url)}" target="_blank" rel="noopener noreferrer" class="btn primary-btn" style="width: 100%; text-decoration: none; justify-content: center;"><i class="fa-solid fa-external-link-alt"></i> Ouvrir la recette sur le site d'origine</a>`;
+        contentHTML += `<a href="${escapeHtml(normalizeRecipeUrl(recipe.url))}" target="_blank" rel="noopener noreferrer" class="btn primary-btn" style="width: 100%; text-decoration: none; justify-content: center; margin-top: 0.75rem;"><i class="fa-solid fa-external-link-alt"></i> Ouvrir la recette sur le site d'origine</a>`;
     }
 
     contentArea.innerHTML = contentHTML;
+
+    const openHeroZoomBtn = document.getElementById('openHeroZoomBtn');
+    const hdViewerContainer = document.getElementById('viewHdViewerContainer');
+    if (openHeroZoomBtn && hdViewerContainer) {
+        openHeroZoomBtn.addEventListener('click', () => {
+            hdViewerContainer.classList.toggle('hidden');
+            if (!hdViewerContainer.classList.contains('hidden')) {
+                hdViewerContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        });
+    }
 
     // Attacher les écouteurs du sélecteur de portions
     const decBtn = document.getElementById('decreasePortionsBtn');
@@ -3499,7 +3608,7 @@ function openViewModal(recipe) {
                 viewerContainer.outerHTML = `
                     <div style="background: rgba(245, 158, 11, 0.1); border: 1px dashed rgba(245, 158, 11, 0.4); border-radius: var(--radius-md); padding: 2rem 1.5rem; text-align: center; margin-bottom: 1.5rem;">
                         <i class="fa-solid fa-camera-retro" style="font-size: 2.5rem; color: #fde68a; margin-bottom: 0.75rem;"></i>
-                        <h3 style="color: #fff; font-size: 1.1rem; margin-bottom: 0.4rem;">Image du scan introuvable ou inaccessible</h3>
+                        <h3 style="color: var(--text-heading); font-size: 1.1rem; margin-bottom: 0.4rem;">Image du scan introuvable ou inaccessible</h3>
                         <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.25rem;">Vous pouvez rescanner ou rattacher la photo de cette recette en un clic :</p>
                         <button type="button" id="rescanBrokenImgBtn" class="btn scan-btn">
                             <i class="fa-solid fa-camera"></i> Scanner / Remplacer la photo
@@ -3511,7 +3620,8 @@ function openViewModal(recipe) {
         };
     }
 
-    // Mise à jour de la navigation de page
+    // Mise à jour de la navigation de page + synchronisation des miniatures
+    const thumbBtns = Array.from(document.querySelectorAll('#viewThumbnailsStrip .view-thumb-btn'));
     const updateViewPage = (idx) => {
         if (viewRecipeActiveImages.length === 0) return;
         currentViewPageIndex = (idx + viewRecipeActiveImages.length) % viewRecipeActiveImages.length;
@@ -3526,16 +3636,29 @@ function openViewModal(recipe) {
             const zoomDisplay = document.getElementById('zoomLevelDisplay');
             if (zoomDisplay) zoomDisplay.textContent = '100%';
         }
+        thumbBtns.forEach((btn, i) => {
+            const isAct = i === currentViewPageIndex;
+            btn.classList.toggle('active', isAct);
+            if (isAct) {
+                btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+            }
+        });
     };
 
     if (prevPageBtn) prevPageBtn.onclick = () => updateViewPage(currentViewPageIndex - 1);
     if (nextPageBtn) nextPageBtn.onclick = () => updateViewPage(currentViewPageIndex + 1);
+    thumbBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const targetIdx = parseInt(btn.dataset.pageIdx || '0', 10);
+            updateViewPage(targetIdx);
+        });
+    });
 
     if (viewRecipeActiveImages.length > 1) {
         updateViewPage(0);
     }
 
-    // Configuration des boutons de zoom
+    // Configuration des boutons de zoom + navigation tactile par glissement (swipe)
     if (viewRecipeActiveImages.length > 0) {
         currentZoom = 1;
         const zoomImg = document.getElementById('hdZoomImage');
@@ -3560,6 +3683,25 @@ function openViewModal(recipe) {
                 e.preventDefault();
                 updateZoom(currentZoom + (e.deltaY < 0 ? 0.2 : -0.2));
             }, { passive: false });
+
+            if (viewRecipeActiveImages.length > 1) {
+                let touchStartX = 0;
+                let touchStartY = 0;
+                viewport.addEventListener('touchstart', (e) => {
+                    if (e.touches && e.touches.length === 1) {
+                        touchStartX = e.touches[0].clientX;
+                        touchStartY = e.touches[0].clientY;
+                    }
+                }, { passive: true });
+                viewport.addEventListener('touchend', (e) => {
+                    if (currentZoom > 1.05 || !e.changedTouches || e.changedTouches.length !== 1) return;
+                    const dx = e.changedTouches[0].clientX - touchStartX;
+                    const dy = e.changedTouches[0].clientY - touchStartY;
+                    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                        updateViewPage(currentViewPageIndex + (dx < 0 ? 1 : -1));
+                    }
+                }, { passive: true });
+            }
         }
     }
 
@@ -3606,15 +3748,64 @@ function openEditModal(recipe) {
 /* ============================================================ */
 /* 9. RECHERCHE ET FILTRES                                      */
 /* ============================================================ */
+function updateCategoryCountsUI() {
+    const counts = { all: currentRecipes.length, entree: 0, plat: 0, dessert: 0, boisson: 0, scan: 0 };
+    currentRecipes.forEach(r => {
+        if (counts[r.type] !== undefined) counts[r.type]++;
+        const isScan = (r.keywords && r.keywords.some(k => k.toLowerCase().includes('scan') || k.toLowerCase().includes('manuscrit'))) ||
+            (!r.content && Boolean(r.image_url));
+        if (isScan) counts.scan++;
+    });
+
+    const setEl = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    };
+    setEl('catCountAll', counts.all);
+    setEl('catCountEntree', counts.entree);
+    setEl('catCountPlat', counts.plat);
+    setEl('catCountDessert', counts.dessert);
+    setEl('catCountBoisson', counts.boisson);
+    setEl('scanFilterCount', counts.scan);
+}
+
+function setActiveCategoryFilter(cat) {
+    const typeFilter = document.getElementById('typeFilter');
+    if (typeFilter) typeFilter.value = cat || 'all';
+    document.querySelectorAll('.cat-pill[data-cat]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cat === (cat || 'all'));
+    });
+    renderRecipes();
+}
+
 function setupSearchAndFilters() {
     const searchInput = document.getElementById('searchInput');
-    const typeFilter = document.getElementById('typeFilter');
     const clearSearchBtn = document.getElementById('clearSearchBtn');
     const filterScanOnlyBtn = document.getElementById('filterScanOnlyBtn');
     const filterFavOnlyBtn = document.getElementById('filterFavOnlyBtn');
+    const randomRecipeBtn = document.getElementById('randomRecipeBtn');
 
     searchInput.addEventListener('input', renderRecipes);
-    typeFilter.addEventListener('change', renderRecipes);
+
+    document.querySelectorAll('.cat-pill[data-cat]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            setActiveCategoryFilter(btn.dataset.cat);
+        });
+    });
+
+    if (randomRecipeBtn) {
+        randomRecipeBtn.addEventListener('click', () => {
+            const pool = getFilteredRecipesList();
+            const source = pool.length >= 2 ? pool : currentRecipes;
+            if (!source || source.length === 0) {
+                showToast("Aucune recette disponible pour l'idée du jour.", "info");
+                return;
+            }
+            const picked = source[Math.floor(Math.random() * source.length)];
+            showToast(`🎲 Idée du jour : « ${picked.title} »`, "info");
+            openViewModal(picked);
+        });
+    }
 
     clearSearchBtn.addEventListener('click', () => {
         searchInput.value = '';
@@ -3665,9 +3856,11 @@ function toggleFavoriteRecipe(recipeId) {
     const strId = String(recipeId);
     if (favoriteRecipeIds.has(strId)) {
         favoriteRecipeIds.delete(strId);
+        lastPoppedFavId = null;
         showToast("Recette retirée des favoris", "info");
     } else {
         favoriteRecipeIds.add(strId);
+        lastPoppedFavId = strId;
         showToast("Recette ajoutée à vos favoris ❤️", "success");
     }
     saveFavoritesToStorage();
@@ -3775,6 +3968,27 @@ function renderStructuredIngredientsHtml(ingredients, currentPortions, basePorti
     `;
 }
 
+function updateIngredientsProgressUI() {
+    const progressEl = document.getElementById('ingredientsProgressMini');
+    if (!progressEl) return;
+    const checkboxes = document.querySelectorAll('.recipe-ingredient-item input[type="checkbox"]');
+    const total = checkboxes.length;
+    if (total === 0) {
+        progressEl.innerHTML = '';
+        return;
+    }
+    let checkedCount = 0;
+    checkboxes.forEach(c => { if (c.checked) checkedCount++; });
+    const pct = Math.round((checkedCount / total) * 100);
+    progressEl.innerHTML = `
+        <div class="ing-progress-label">
+            <span><i class="fa-solid fa-check-double"></i> ${checkedCount} / ${total} ingrédient${total > 1 ? 's' : ''} prêt${checkedCount > 1 ? 's' : ''}</span>
+            <span>${pct}%</span>
+        </div>
+        <div class="ing-progress-track"><div class="ing-progress-fill" style="width: ${pct}%;"></div></div>
+    `;
+}
+
 function attachIngredientCheckboxListeners() {
     const items = document.querySelectorAll('.recipe-ingredient-item');
     items.forEach(item => {
@@ -3782,9 +3996,11 @@ function attachIngredientCheckboxListeners() {
         if (chk) {
             chk.addEventListener('change', () => {
                 item.classList.toggle('checked', chk.checked);
+                updateIngredientsProgressUI();
             });
         }
     });
+    updateIngredientsProgressUI();
 }
 
 /* --- 11.3 GESTION DE LA LISTE DE COURSES --- */

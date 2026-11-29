@@ -1,9 +1,9 @@
-const CACHE_NAME = 'recettes-anne-v16';
+const CACHE_NAME = 'recettes-anne-v17';
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './style.css?v=16',
-  './app.js?v=16',
+  './style.css?v=17',
+  './app.js?v=17',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
