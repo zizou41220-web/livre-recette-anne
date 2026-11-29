@@ -102,71 +102,116 @@ interface GeminiServerResult {
   text?: string;
 }
 
+async function fetchAvailableFlashModelsServer(apiKey: string): Promise<string[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const models: string[] = [];
+    for (const m of data?.models || []) {
+      const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+      if (!methods.includes("generateContent")) continue;
+      const name = String(m?.name || "").replace(/^models\//, "");
+      if (name && name.includes("gemini") && name.includes("flash") && !name.includes("2.0")) {
+        models.push(name);
+      }
+    }
+    return models;
+  } catch {
+    clearTimeout(timer);
+    return [];
+  }
+}
+
 async function callGeminiServer(
   apiKey: string,
   payload: Record<string, unknown>,
   timeoutMs: number
 ): Promise<GeminiServerResult> {
-  let lastStatus = 502;
-  let lastCode = "GEMINI_ERROR";
-  let lastError = "Impossible de joindre Google Gemini.";
+  const tryModels = async (models: string[]) => {
+    let lastStatus = 502;
+    let lastCode = "GEMINI_ERROR";
+    let lastError = "Impossible de joindre Google Gemini.";
+    let sawNotFound = false;
 
-  for (const model of GEMINI_PRIORITY_MODELS) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    for (const model of models) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify(payload),
-      });
-      clearTimeout(timer);
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify(payload),
+        });
+        clearTimeout(timer);
 
-      if (res.ok) {
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!text) {
-          lastStatus = 502;
-          lastCode = "EMPTY_RESPONSE";
-          lastError = "Réponse vide de Google Gemini.";
-          continue;
+        if (res.ok) {
+          const data = await res.json();
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!text) {
+            lastStatus = 502;
+            lastCode = "EMPTY_RESPONSE";
+            lastError = "Réponse vide de Google Gemini.";
+            continue;
+          }
+          return { result: { ok: true, status: 200, model, text }, sawNotFound };
         }
-        return { ok: true, status: 200, model, text };
-      }
 
-      const errData = await res.json().catch(() => ({}));
-      const msg = String(errData?.error?.message || `Erreur HTTP ${res.status}`);
-      lastStatus = res.status;
-      lastError = msg;
+        const errData = await res.json().catch(() => ({}));
+        const msg = String(errData?.error?.message || `Erreur HTTP ${res.status}`);
+        lastStatus = res.status;
+        lastError = msg;
 
-      if (res.status === 401 || res.status === 403 || /API key/i.test(msg)) {
-        return { ok: false, status: res.status, code: "INVALID_KEY", error: msg };
+        if (res.status === 401 || res.status === 403 || /API key/i.test(msg)) {
+          return { result: { ok: false, status: res.status, code: "INVALID_KEY", error: msg }, sawNotFound };
+        }
+        if (res.status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
+          return { result: { ok: false, status: 429, code: "QUOTA_EXCEEDED", error: msg }, sawNotFound };
+        }
+        if (res.status === 413) {
+          return { result: { ok: false, status: 413, code: "PAYLOAD_TOO_LARGE", error: msg }, sawNotFound };
+        }
+        if (res.status === 404 || /no longer available|not found/i.test(msg)) {
+          lastCode = "MODEL_UNAVAILABLE";
+          sawNotFound = true;
+          continue; // Tester le modèle suivant
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        lastStatus = isAbort ? 504 : 502;
+        lastCode = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
+        lastError = isAbort
+          ? "Délai dépassé lors de la communication avec Gemini."
+          : (err instanceof Error ? err.message : "Erreur réseau Gemini.");
       }
-      if (res.status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
-        return { ok: false, status: 429, code: "QUOTA_EXCEEDED", error: msg };
-      }
-      if (res.status === 413) {
-        return { ok: false, status: 413, code: "PAYLOAD_TOO_LARGE", error: msg };
-      }
-      if (res.status === 404 || /no longer available|not found/i.test(msg)) {
-        lastCode = "MODEL_UNAVAILABLE";
-        continue; // Tester le modèle suivant
-      }
-    } catch (err) {
-      clearTimeout(timer);
-      const isAbort = err instanceof Error && err.name === "AbortError";
-      lastStatus = isAbort ? 504 : 502;
-      lastCode = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
-      lastError = isAbort
-        ? "Délai dépassé lors de la communication avec Gemini."
-        : (err instanceof Error ? err.message : "Erreur réseau Gemini.");
     }
+
+    return { result: { ok: false, status: lastStatus, code: lastCode, error: lastError }, sawNotFound };
+  };
+
+  const firstAttempt = await tryModels(GEMINI_PRIORITY_MODELS);
+  if (firstAttempt.result.ok || !firstAttempt.sawNotFound) {
+    return firstAttempt.result;
   }
 
-  return { ok: false, status: lastStatus, code: lastCode, error: lastError };
+  const discovered = (await fetchAvailableFlashModelsServer(apiKey)).filter(
+    (m) => !GEMINI_PRIORITY_MODELS.includes(m)
+  );
+  if (discovered.length === 0) {
+    return firstAttempt.result;
+  }
+
+  const secondAttempt = await tryModels(discovered);
+  return secondAttempt.result;
 }
 
 Deno.serve(async (req: Request) => {
@@ -400,9 +445,9 @@ Réponds STRICTEMENT avec un JSON valide :
 
     const parts: Array<Record<string, unknown>> = [
       {
-        text: `Tu es un chef cuisinier expert en déchiffrage de recettes manuscrites de famille, carnets de cuisine anciens et fiches culinaires en français.
+        text: `Tu es un chef cuisinier expert en déchiffrage et retranscription de recettes en français (recettes manuscrites de famille, carnets de cuisine anciens, pages de livres ou magazines, fiches imprimées ET captures d'écran de smartphone, Instagram, Facebook ou sites culinaires).
 Analyse attentivement cette image (ou ces pages d'une même recette).
-Déchiffre fidèlement l'écriture manuscrite humaine (même cursive, inclinée, pattes de mouche ou abréviations culinaires).
+Déchiffre fidèlement l'écriture manuscrite humaine (même cursive, inclinée, pattes de mouche ou abréviations culinaires) comme le texte imprimé ou affiché à l'écran (ignore les éléments d'interface inutiles sur une capture d'écran : heure, batterie, boutons, commentaires).
 Si un mot ou une quantité est difficile à lire, déduis-le logiquement d'après le contexte culinaire (ex: farine, sucre, cuillères à soupe, pincée, grammes, etc.).
 Déduis ou extrait le nombre de personnes (servings, ex: 4).
 Corrige les coquilles évidentes de retranscription pour que la recette soit immédiatement exploitable en cuisine.

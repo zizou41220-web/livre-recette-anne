@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=17">
+    <link rel="stylesheet" href="style.css?v=18">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -122,7 +122,7 @@
             <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div style="display: flex; align-items: center; gap: 0.75rem;">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v17 Pro
+                    <i class="fa-solid fa-code-branch"></i> v18 Pro
                 </span>
                 <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -171,10 +171,18 @@
         <div class="modal-content glass-panel scanner-modal-content">
             <span class="close-btn scanner-close-btn">&times;</span>
             <h2 id="scannerModalTitle"><i class="fa-solid fa-camera-retro"></i> Scanner ou Photographier une Recette</h2>
-            <p class="modal-desc">Prenez en photo une recette (manuscrite ou imprimée). Vous pourrez soit <strong>rédiger automatiquement le texte</strong>, soit <strong>conserver le rendu scan authentique</strong>.</p>
+            <p class="modal-desc">Prenez en photo ou collez une recette (manuscrite, livre ou capture d'écran) : <strong>l'IA l'analyse et la retranscrit automatiquement</strong> dans votre carnet.</p>
 
             <!-- Étape 1 : Sélection / Capture -->
             <div id="scanUploadZone" class="scan-upload-zone">
+                <label class="auto-ai-toggle-bar" for="autoAiTranscribeToggle">
+                    <input type="checkbox" id="autoAiTranscribeToggle" checked>
+                    <div class="auto-ai-toggle-text">
+                        <span><i class="fa-solid fa-wand-magic-sparkles"></i> Retranscrire automatiquement la recette avec l'IA</span>
+                        <small id="autoAiModeHint">Décochez si vous souhaitez scanner plusieurs pages avant l'analyse.</small>
+                    </div>
+                </label>
+
                 <div class="upload-actions-grid">
                     <label for="cameraDirectInput" class="upload-btn primary-upload-btn">
                         <i class="fa-solid fa-camera"></i>
@@ -189,12 +197,45 @@
                         <small>Depuis la galerie ou l'ordinateur</small>
                     </label>
                     <input type="file" id="galleryFileInput" accept="image/*" class="hidden-input">
+
+                    <button type="button" id="pasteClipboardBtn" class="upload-btn clipboard-upload-btn">
+                        <i class="fa-regular fa-paste"></i>
+                        <span>Coller une image</span>
+                        <small>Capture d'écran ou image copiée</small>
+                    </button>
                 </div>
-                <p class="paste-tip"><i class="fa-regular fa-clipboard"></i> Astuce PC : Vous pouvez aussi directement faire <strong>Ctrl+V</strong> pour coller une image copiée.</p>
+                <p class="paste-tip"><i class="fa-regular fa-clipboard"></i> Astuce : Touchez <strong>Coller une image</strong> sur smartphone, faites <strong>Ctrl+V</strong> sur PC ou glissez-déposez votre photo ici.</p>
             </div>
 
             <!-- Étape 2 : Atelier de Retouche & Rendu (affiché après sélection) -->
             <div id="scanEditorArea" class="scan-editor-area hidden">
+                <!-- Barre de progression IA / OCR tout en haut pour visibilité immédiate sur mobile -->
+                <div id="ocrProgressContainer" class="ocr-progress-container hidden">
+                    <div class="ocr-status-text">
+                        <i class="fa-solid fa-spinner fa-spin"></i>
+                        <span id="ocrStatusMsg">Traitement en cours...</span>
+                    </div>
+                    <div class="progress-bar-bg">
+                        <div id="ocrProgressBar" class="progress-bar-fill" style="width: 10%;"></div>
+                    </div>
+                    <small id="ocrEngineNote" style="color: var(--text-muted); display: block; margin-top: 0.5rem; text-align: center;">
+                        Lecture et analyse culinaire via l'IA de vision Google Gemini...
+                    </small>
+                </div>
+
+                <!-- Zone d'erreur détaillée avec bouton Réessayer -->
+                <div id="scannerErrorBox" class="inline-error-box hidden"></div>
+
+                <!-- Actions rapides accessibles sans scroller sur mobile -->
+                <div class="scanner-quick-actions-bar">
+                    <button type="button" id="quickOcrBtn" class="btn primary-btn">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Transcrire avec l'IA
+                    </button>
+                    <button type="button" id="quickScanOnlyBtn" class="btn ghost-btn">
+                        <i class="fa-solid fa-file-signature"></i> Garder le scan seul
+                    </button>
+                </div>
+
                 <!-- Barre des pages numérotées -->
                 <div class="scanner-pages-bar">
                     <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
@@ -288,23 +329,6 @@
                     </button>
                 </div>
 
-                <!-- Barre de progression IA / OCR (visible lors de l'analyse) -->
-                <div id="ocrProgressContainer" class="ocr-progress-container hidden">
-                    <div class="ocr-status-text">
-                        <i class="fa-solid fa-spinner fa-spin"></i>
-                        <span id="ocrStatusMsg">Traitement en cours...</span>
-                    </div>
-                    <div class="progress-bar-bg">
-                        <div id="ocrProgressBar" class="progress-bar-fill" style="width: 10%;"></div>
-                    </div>
-                    <small id="ocrEngineNote" style="color: var(--text-muted); display: block; margin-top: 0.5rem; text-align: center;">
-                        Lecture et analyse culinaire via l'IA de vision Google Gemini...
-                    </small>
-                </div>
-
-                <!-- Zone d'erreur détaillée avec bouton Réessayer -->
-                <div id="scannerErrorBox" class="inline-error-box hidden"></div>
-
                 <div class="editor-bottom-actions">
                     <button type="button" id="retakePhotoBtn" class="btn text-btn">
                         <i class="fa-solid fa-arrow-rotate-left"></i> Reprendre une autre photo
@@ -376,6 +400,16 @@
         <div class="modal-content glass-panel form-modal-content">
             <span class="close-btn form-close-btn">&times;</span>
             <h2 id="modalTitle">Ajouter une recette</h2>
+
+            <div id="aiSuccessBanner" class="ai-success-banner hidden">
+                <div class="ai-success-banner-body">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    <span id="aiSuccessBannerText">Recette retranscrite par l'IA ! Vérifiez le texte ci-dessous puis appuyez sur « Enregistrer la recette ».</span>
+                </div>
+                <button type="button" id="addNextPageScanBtn" class="btn mini-btn ghost-btn">
+                    <i class="fa-solid fa-plus"></i> Scanner une autre page
+                </button>
+            </div>
             
             <form id="recipeForm">
                 <div class="form-row">
@@ -432,13 +466,26 @@ PRÉPARATION :
 
                 <!-- Onglet 2 : Photo / Scan -->
                 <div class="tab-content" id="image-tab">
+                    <div id="formAiProgress" class="ocr-progress-container hidden" style="margin-bottom: 0.85rem;">
+                        <div class="ocr-status-text">
+                            <i class="fa-solid fa-spinner fa-spin"></i>
+                            <span id="formAiProgressText">Analyse et retranscription IA de l'image en cours...</span>
+                        </div>
+                    </div>
+                    <div id="formAiErrorBox" class="inline-error-box hidden"></div>
                     <div id="imagePreview" class="image-preview"></div>
                     <div class="image-tab-options">
+                        <button type="button" id="formAnalyzeImagesBtn" class="btn primary-btn hidden" style="width: 100%; justify-content: center;">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> Retranscrire cette photo avec l'IA
+                        </button>
                         <button type="button" id="launchScannerFromFormBtn" class="btn scan-btn" style="width: 100%; justify-content: center;">
                             <i class="fa-solid fa-camera"></i> Ouvrir le Studio Photo & Scanner
                         </button>
-                        <div class="or-separator"><span>OU importer un fichier</span></div>
-                        <input type="file" id="recipeImage" accept="image/*">
+                        <button type="button" id="formPasteClipboardBtn" class="btn ghost-btn" style="width: 100%; justify-content: center;">
+                            <i class="fa-regular fa-paste"></i> Coller une image copiée (IA auto)
+                        </button>
+                        <div class="or-separator"><span>OU importer un fichier (IA auto)</span></div>
+                        <input type="file" id="recipeImage" accept="image/*" multiple>
                     </div>
                 </div>
 
@@ -772,6 +819,6 @@ PRÉPARATION :
     <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <!-- Main Application Logic -->
-    <script src="app.js?v=17"></script>
+    <script src="app.js?v=18"></script>
 </body>
 </html>
