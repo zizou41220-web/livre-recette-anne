@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=18">
+    <link rel="stylesheet" href="style.css?v=19">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -87,6 +87,10 @@
                         <i class="fa-solid fa-dice"></i>
                         <span>Idée du jour</span>
                     </button>
+                    <button type="button" id="openSuggestionsBtn" class="btn suggestions-launch-btn" title="Proposer de nouvelles recettes inspirées de votre carnet">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <span>Pour Anne</span>
+                    </button>
                 </div>
 
                 <input type="hidden" id="typeFilter" value="all">
@@ -122,7 +126,7 @@
             <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div style="display: flex; align-items: center; gap: 0.75rem;">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v18 Pro
+                    <i class="fa-solid fa-code-branch"></i> v19 Pro
                 </span>
                 <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -805,6 +809,60 @@ PRÉPARATION :
         </div>
     </div>
 
+    <!-- ============================================== -->
+    <!-- MODAL 8 : SUGGESTIONS IA SELON LE CARNET       -->
+    <!-- ============================================== -->
+    <div id="suggestionsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="suggestionsModalTitle">
+        <div class="modal-content glass-panel suggestions-modal-content">
+            <span class="close-btn suggestions-close-btn">&times;</span>
+            <h2 id="suggestionsModalTitle"><i class="fa-solid fa-wand-magic-sparkles"></i> Idées de Recettes pour Anne</h2>
+            <p class="modal-desc">L'IA analyse les types de recettes et saveurs déjà présents dans votre carnet pour vous proposer de nouvelles idées sur mesure, prêtes à ajouter en 1 clic.</p>
+
+            <!-- Profil culinaire détecté -->
+            <div id="suggestionsProfileBox" class="suggestions-profile-box">
+                <!-- Injecté via app.js -->
+            </div>
+
+            <!-- Puce recette d'ancrage (quand ouvert depuis "Dans le même esprit") -->
+            <div id="suggestionsAnchorChip" class="suggestions-anchor-chip hidden">
+                <span><i class="fa-solid fa-link"></i> Inspiré de : <strong id="suggestionsAnchorTitle"></strong></span>
+                <button type="button" id="clearSuggestionsAnchorBtn" class="icon-control-btn" title="Revenir à tout le carnet">&times;</button>
+            </div>
+
+            <!-- Filtre type + envie du moment -->
+            <div class="suggestions-controls">
+                <div class="suggestions-type-pills" role="group" aria-label="Type de recettes à proposer">
+                    <button type="button" class="suggest-type-pill active" data-suggest-type="auto">✨ Selon mes goûts</button>
+                    <button type="button" class="suggest-type-pill" data-suggest-type="entree">🥗 Entrées</button>
+                    <button type="button" class="suggest-type-pill" data-suggest-type="plat">🍲 Plats</button>
+                    <button type="button" class="suggest-type-pill" data-suggest-type="dessert">🍰 Desserts</button>
+                    <button type="button" class="suggest-type-pill" data-suggest-type="boisson">🍹 Boissons</button>
+                </div>
+
+                <div class="suggestions-craving-row">
+                    <input type="text" id="suggestionsCravingInput" placeholder="Envie particulière ? (optionnel : rapide, pommes, sans four, dimanche...)">
+                    <button type="button" id="generateSuggestionsBtn" class="btn primary-btn">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> <span>Proposer 4 idées</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Chargement & Erreur -->
+            <div id="suggestionsLoadingBox" class="ocr-progress-container hidden">
+                <div class="ocr-status-text">
+                    <i class="fa-solid fa-spinner fa-spin"></i>
+                    <span id="suggestionsLoadingText">Analyse de vos recettes et création d'idées sur mesure...</span>
+                </div>
+            </div>
+            <div id="suggestionsErrorBox" class="inline-error-box hidden"></div>
+
+            <!-- Grille des propositions -->
+            <div id="suggestionsResultsGrid" class="suggestions-results-grid">
+                <!-- Cartes de recettes proposées injectées via app.js -->
+            </div>
+        </div>
+    </div>
+
     <!-- Bouton flottant Haut de page -->
     <button type="button" id="backToTopBtn" class="back-to-top-btn hidden" title="Remonter en haut de la page" aria-label="Remonter en haut">
         <i class="fa-solid fa-arrow-up"></i>
@@ -819,6 +877,6 @@ PRÉPARATION :
     <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
     <!-- Main Application Logic -->
-    <script src="app.js?v=18"></script>
+    <script src="app.js?v=19"></script>
 </body>
 </html>

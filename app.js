@@ -34,7 +34,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=18')
+        navigator.serviceWorker.register('./sw.js?v=19')
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -98,6 +98,12 @@ let currentViewPageIndex = 0;
 let currentZoom = 1;
 let lastPoppedFavId = null;
 
+// Variables pour les suggestions IA personnalisées ("Pour Anne")
+let suggestionsSelectedType = 'auto';
+let suggestionsAnchorRecipe = null;
+let lastGeneratedSuggestions = [];
+let isGeneratingSuggestions = false;
+
 document.addEventListener('DOMContentLoaded', () => {
     initApp();
 });
@@ -119,6 +125,7 @@ function initApp() {
     setupCookMode();
     setupImportPortionsSelector();
     setupBackToTopButton();
+    setupSuggestionsModal();
 
     updateAiKeyStatusUI();
     updateGroceryCountBadge();
@@ -229,6 +236,17 @@ function classifyAppError(err, context = 'general') {
             title: 'Délai de réponse dépassé',
             message: 'Le serveur ou le site de recette met trop de temps à répondre. Réessayez dans un instant.',
             retryable: true
+        };
+    }
+
+    if (code === 'EDGE_OUTDATED') {
+        return {
+            code: 'EDGE_OUTDATED',
+            title: 'Mise à jour de la fonction Supabase requise',
+            message: 'Votre fonction serveur Supabase (recipe-proxy) utilise une ancienne version. Mettez-la à jour avec supabase/functions/recipe-proxy/index.ts ou configurez une clé Gemini locale.',
+            retryable: false,
+            actionType: 'open-ai-settings',
+            actionLabel: 'Ouvrir les réglages IA'
         };
     }
 
@@ -694,6 +712,8 @@ function setupNavigationAndModals() {
     if (viewCloseBtn) viewCloseBtn.addEventListener('click', () => viewModal.classList.add('hidden'));
     if (scannerCloseBtn) scannerCloseBtn.addEventListener('click', closeScannerAndRestoreIfNeeded);
 
+    const suggestionsModal = document.getElementById('suggestionsModal');
+
     // Fermeture par clic sur l'arrière-plan ou touche Échap
     window.addEventListener('click', (e) => {
         if (e.target === recipeModal) recipeModal.classList.add('hidden');
@@ -701,12 +721,17 @@ function setupNavigationAndModals() {
         if (e.target === scannerModal) closeScannerAndRestoreIfNeeded();
         if (e.target === deviceModal) deviceModal.classList.add('hidden');
         if (e.target === aiModal) closeAiSettingsModal();
+        if (e.target === suggestionsModal) suggestionsModal.classList.add('hidden');
     });
 
     window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
             if (!aiModal.classList.contains('hidden')) {
                 closeAiSettingsModal();
+                return;
+            }
+            if (suggestionsModal && !suggestionsModal.classList.contains('hidden')) {
+                suggestionsModal.classList.add('hidden');
                 return;
             }
             if (!scannerModal.classList.contains('hidden')) {
@@ -2497,23 +2522,34 @@ async function ensureGeminiVisionReady() {
 }
 
 /**
- * Formate et injecte dans le formulaire la recette structurée retournée par Gemini Vision
+ * Formate proprement une recette structurée (ingrédients + étapes) en texte carnet
  */
-function applyAiParsedRecipeToForm(parsed, newPageBlobs = [], pageCount = 1) {
-    const servings = parsed.servings || 4;
+function formatStructuredRecipeText(parsed) {
+    const servings = parsed?.servings || 4;
     let formattedContent = "";
-    if (Array.isArray(parsed.ingredients) && parsed.ingredients.length > 0) {
-        formattedContent += `INGRÉDIENTS (pour ${servings} personnes) :\n` + parsed.ingredients.map(ing => ing.startsWith('-') || ing.startsWith('•') ? ing : `- ${ing}`).join('\n') + "\n\n";
+    if (Array.isArray(parsed?.ingredients) && parsed.ingredients.length > 0) {
+        formattedContent += `INGRÉDIENTS (pour ${servings} personnes) :\n` + parsed.ingredients.map(ing => {
+            const s = String(ing || '').trim();
+            return s.startsWith('-') || s.startsWith('•') ? s : `- ${s}`;
+        }).join('\n') + "\n\n";
     }
-    if (Array.isArray(parsed.instructions) && parsed.instructions.length > 0) {
+    if (Array.isArray(parsed?.instructions) && parsed.instructions.length > 0) {
         formattedContent += "PRÉPARATION :\n" + parsed.instructions.map((step, idx) => {
-            const s = step.trim();
+            const s = String(step || '').trim();
             return /^\d+[\.\)]/.test(s) ? s : `${idx + 1}. ${s}`;
         }).join('\n');
     }
     if (!formattedContent) {
-        formattedContent = parsed.content || "";
+        formattedContent = parsed?.content || "";
     }
+    return formattedContent.trim();
+}
+
+/**
+ * Formate et injecte dans le formulaire la recette structurée retournée par Gemini Vision
+ */
+function applyAiParsedRecipeToForm(parsed, newPageBlobs = [], pageCount = 1) {
+    const formattedContent = formatStructuredRecipeText(parsed);
 
     if (Array.isArray(newPageBlobs) && newPageBlobs.length > 0) {
         pendingImageBlobs.push(...newPageBlobs);
@@ -3904,7 +3940,51 @@ function openViewModal(recipe) {
         contentHTML += `<a href="${escapeHtml(normalizeRecipeUrl(recipe.url))}" target="_blank" rel="noopener noreferrer" class="btn primary-btn" style="width: 100%; text-decoration: none; justify-content: center; margin-top: 0.75rem;"><i class="fa-solid fa-external-link-alt"></i> Ouvrir la recette sur le site d'origine</a>`;
     }
 
+    const relatedRecipes = findRelatedLocalRecipes(recipe, 3);
+    const shortTypeBadge = {
+        entree: '🥗 Entrée',
+        plat: '🍲 Plat',
+        dessert: '🍰 Dessert',
+        boisson: '🍹 Boisson'
+    };
+    const relatedChipsHtml = relatedRecipes.map((rel, idx) => `
+        <button type="button" class="related-recipe-chip" data-related-index="${idx}" title="Ouvrir cette recette">
+            <span>${escapeHtml(shortTypeBadge[rel.type] || '🍽️')}</span>
+            <strong>${escapeHtml(rel.title)}</strong>
+        </button>
+    `).join('');
+
+    contentHTML += `
+        <section class="related-recipes-section">
+            <h4><i class="fa-solid fa-wand-magic-sparkles"></i> Dans le même esprit</h4>
+            ${relatedRecipes.length > 0 ? `<div class="related-recipes-row">${relatedChipsHtml}</div>` : `<p style="font-size: 0.85rem; color: var(--text-muted); margin: 0;">Aucune autre recette proche dans le carnet pour le moment.</p>`}
+            <button type="button" id="viewSuggestSimilarBtn" class="btn ghost-btn mini-btn" style="align-self: flex-start;">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> Proposer de nouvelles recettes dans le même esprit
+            </button>
+        </section>
+    `;
+
     contentArea.innerHTML = contentHTML;
+
+    contentArea.querySelectorAll('.related-recipe-chip').forEach((chip) => {
+        const idx = parseInt(chip.dataset.relatedIndex, 10);
+        const relRecipe = relatedRecipes[idx];
+        if (relRecipe) {
+            chip.addEventListener('click', () => openViewModal(relRecipe));
+        }
+    });
+
+    const viewSuggestSimilarBtn = document.getElementById('viewSuggestSimilarBtn');
+    if (viewSuggestSimilarBtn) {
+        viewSuggestSimilarBtn.addEventListener('click', () => {
+            viewModal.classList.add('hidden');
+            openSuggestionsModal({
+                anchorRecipe: recipe,
+                preselectType: recipe.type,
+                autoRun: true
+            });
+        });
+    }
 
     const openHeroZoomBtn = document.getElementById('openHeroZoomBtn');
     const hdViewerContainer = document.getElementById('viewHdViewerContainer');
@@ -4822,6 +4902,652 @@ function playTimerSoundAlert() {
         osc.stop(audioCtx.currentTime + 0.8);
     } catch (e) {}
 }
+/* ============================================================ */
+/* 12. SUGGESTIONS IA PERSONNALISÉES SELON LE CARNET ("POUR ANNE") */
+/* ============================================================ */
+const TECHNICAL_KEYWORD_STOPWORDS = new Set([
+    'scan', 'manuscrit', 'manuscrite', 'pages', 'page', 'config', 'ia', 'photo', 'ocr', 'recette'
+]);
+
+function normalizeSuggestionToken(str) {
+    return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
+
+function getCleanRecipeKeywords(recipe) {
+    if (!recipe || !Array.isArray(recipe.keywords)) return [];
+    return recipe.keywords
+        .map(k => String(k || '').trim())
+        .filter(k => k && !TECHNICAL_KEYWORD_STOPWORDS.has(normalizeSuggestionToken(k)) && !/^\d+\s*pages?$/i.test(k));
+}
+
+/**
+ * Construit le profil culinaire d'Anne à partir des recettes déjà enregistrées dans le carnet
+ */
+function buildAnneCulinaryProfile(preferredType = 'auto', anchorRecipe = null) {
+    const counts = { entree: 0, plat: 0, dessert: 0, boisson: 0 };
+    const keywordFreq = new Map();
+    const favoriteTitles = [];
+    const existingTitles = [];
+
+    for (const r of currentRecipes) {
+        if (counts[r.type] !== undefined) counts[r.type]++;
+        if (r.title) existingTitles.push(r.title.trim());
+        if (favoriteRecipeIds.has(String(r.id)) && r.title) {
+            favoriteTitles.push(r.title.trim());
+        }
+        const cleanKws = getCleanRecipeKeywords(r);
+        for (const kw of cleanKws) {
+            const norm = normalizeSuggestionToken(kw);
+            if (!norm) continue;
+            const entry = keywordFreq.get(norm) || { label: kw, count: 0 };
+            entry.count += favoriteRecipeIds.has(String(r.id)) ? 2 : 1;
+            keywordFreq.set(norm, entry);
+        }
+    }
+
+    let dominantType = 'plat';
+    let maxCount = -1;
+    for (const [typeKey, countVal] of Object.entries(counts)) {
+        if (countVal > maxCount) {
+            maxCount = countVal;
+            dominantType = typeKey;
+        }
+    }
+
+    const effectiveType = (preferredType && preferredType !== 'auto')
+        ? preferredType
+        : (anchorRecipe && counts[anchorRecipe.type] !== undefined ? anchorRecipe.type : dominantType);
+
+    const topKeywords = Array.from(keywordFreq.values())
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 12)
+        .map(item => item.label);
+
+    // Sélectionner jusqu'à 12 recettes représentatives pour guider Gemini
+    const picked = [];
+    const seenIds = new Set();
+    const pushIfNew = (r) => {
+        if (!r || seenIds.has(String(r.id)) || picked.length >= 12) return;
+        seenIds.add(String(r.id));
+        picked.push({
+            title: r.title,
+            type: r.type,
+            keywords: getCleanRecipeKeywords(r).slice(0, 5)
+        });
+    };
+
+    if (anchorRecipe) pushIfNew(anchorRecipe);
+    currentRecipes.filter(r => favoriteRecipeIds.has(String(r.id)) && r.type === effectiveType).forEach(pushIfNew);
+    currentRecipes.filter(r => r.type === effectiveType).forEach(pushIfNew);
+    currentRecipes.filter(r => favoriteRecipeIds.has(String(r.id))).forEach(pushIfNew);
+    currentRecipes.forEach(pushIfNew);
+
+    return {
+        totalCount: currentRecipes.length,
+        counts,
+        dominantType,
+        preferredType: preferredType || 'auto',
+        effectiveType,
+        topKeywords,
+        favoriteTitles: favoriteTitles.slice(0, 10),
+        existingTitles: existingTitles.slice(0, 60),
+        sampleRecipes: picked,
+        anchorRecipe: anchorRecipe ? {
+            title: anchorRecipe.title,
+            type: anchorRecipe.type,
+            keywords: getCleanRecipeKeywords(anchorRecipe).slice(0, 6)
+        } : null
+    };
+}
+
+/**
+ * Trouve les recettes les plus proches déjà enregistrées dans le carnet d'Anne
+ */
+function findRelatedLocalRecipes(recipe, maxCount = 3) {
+    if (!recipe || currentRecipes.length <= 1) return [];
+
+    const sourceKeywords = new Set(getCleanRecipeKeywords(recipe).map(normalizeSuggestionToken));
+    const sourceWords = new Set(
+        normalizeSuggestionToken(recipe.title)
+            .split(/[^a-z0-9]+/)
+            .filter(w => w.length >= 4)
+    );
+
+    const scored = [];
+    for (const candidate of currentRecipes) {
+        if (String(candidate.id) === String(recipe.id)) continue;
+        let score = 0;
+        if (candidate.type === recipe.type) score += 3;
+
+        const candKeywords = getCleanRecipeKeywords(candidate).map(normalizeSuggestionToken);
+        for (const kw of candKeywords) {
+            if (sourceKeywords.has(kw)) score += 2;
+        }
+
+        const candWords = normalizeSuggestionToken(candidate.title)
+            .split(/[^a-z0-9]+/)
+            .filter(w => w.length >= 4);
+        for (const w of candWords) {
+            if (sourceWords.has(w)) score += 1.5;
+        }
+
+        if (score > 0) {
+            scored.push({ recipe: candidate, score });
+        }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, maxCount).map(item => item.recipe);
+}
+
+function buildSuggestionsPromptText(profile, cravingText = '') {
+    const typeNames = {
+        entree: 'Entrée',
+        plat: 'Plat principal',
+        dessert: 'Dessert',
+        boisson: 'Boisson'
+    };
+
+    const targetInstruction = profile.preferredType && profile.preferredType !== 'auto'
+        ? `Propose UNIQUEMENT des recettes de catégorie "${profile.preferredType}" (${typeNames[profile.preferredType] || profile.preferredType}).`
+        : `Appuie-toi en priorité sur les types de recettes les plus présents et appréciés par Anne (catégorie dominante : "${profile.dominantType}" — ${typeNames[profile.dominantType] || profile.dominantType}), tout en restant fidèle à l'esprit de son carnet.`;
+
+    const anchorText = profile.anchorRecipe
+        ? `\nRECETTE D'INSPIRATION PRINCIPALE : "${profile.anchorRecipe.title}" (type: ${profile.anchorRecipe.type}, mots-clés: ${(profile.anchorRecipe.keywords || []).join(', ') || 'aucun'}). Propose des variantes créatives ou des recettes cousines dans le même esprit gourmand.`
+        : '';
+
+    const cravingBlock = cravingText && cravingText.trim()
+        ? `\nENVIE PARTICULIÈRE D'ANNE POUR CETTE SÉLECTION : "${cravingText.trim()}".`
+        : '';
+
+    return `Tu es le chef cuisinier personnel d'Anne, spécialiste de la cuisine familiale française gourmande et accessible.
+Voici l'analyse du carnet de recettes personnel d'Anne (${profile.totalCount} recettes enregistrées) :
+- Répartition par type : Entrées (${profile.counts.entree || 0}), Plats (${profile.counts.plat || 0}), Desserts (${profile.counts.dessert || 0}), Boissons (${profile.counts.boisson || 0})
+- Saveurs et mots-clés fréquents : ${(profile.topKeywords || []).join(', ') || 'cuisine familiale variée'}
+- Coups de cœur (Favoris) : ${(profile.favoriteTitles || []).join(', ') || 'non précisés'}
+- Exemples de recettes du carnet : ${(profile.sampleRecipes || []).map(r => `${r.title} [${r.type}]`).join(' ; ') || 'aucune pour le moment'}${anchorText}${cravingBlock}
+
+CONSIGNE :
+${targetInstruction}
+Propose exactement 4 NOUVELLES recettes complètes, appétissantes et réalistes, en lien clair avec ce qu'Anne aime déjà cuisiner.
+INTERDIT de proposer des titres déjà présents dans son carnet : ${(profile.existingTitles || []).join(' | ') || 'aucun'}.
+
+Réponds STRICTEMENT avec un JSON valide (aucun texte autour) respectant exactement ce format :
+{
+  "suggestions": [
+    {
+      "title": "Nom appétissant de la recette",
+      "type": "entree" | "plat" | "dessert" | "boisson",
+      "servings": 4,
+      "prepTime": "30 min",
+      "basedOn": "Nom d'une recette du carnet d'Anne ou du type dominant",
+      "reason": "Une phrase chaleureuse expliquant pourquoi cette idée va plaire à Anne par rapport à ses recettes enregistrées.",
+      "keywords": ["mot-clé 1", "mot-clé 2", "mot-clé 3"],
+      "ingredients": ["250 g de ...", "3 œufs"],
+      "instructions": ["Étape 1...", "Étape 2..."]
+    }
+  ]
+}`;
+}
+
+async function callGeminiSuggestions(apiKey, profile, cravingText = '') {
+    if (edgeProxyState.hasServerKey) {
+        try {
+            const data = await callEdgeProxy({
+                action: 'gemini-suggest',
+                profile,
+                craving: cravingText
+            }, 22000);
+            if (data && Array.isArray(data.suggestions)) {
+                return data.suggestions;
+            }
+        } catch (err) {
+            if (err && err.code === 'UNKNOWN_ACTION') {
+                if (!apiKey) {
+                    const outdatedErr = new Error("Action gemini-suggest absente de l'Edge Function Supabase.");
+                    outdatedErr.code = 'EDGE_OUTDATED';
+                    outdatedErr.status = 501;
+                    throw outdatedErr;
+                }
+            } else {
+                throw err;
+            }
+        }
+    }
+
+    if (!apiKey) {
+        const err = new Error("Clé Gemini requise.");
+        err.status = 401;
+        err.code = 'INVALID_KEY';
+        throw err;
+    }
+
+    const promptText = buildSuggestionsPromptText(profile, cravingText);
+
+    const attemptSuggest = async (models) => {
+        let lastError = null;
+        let sawNotFound = false;
+
+        for (const model of models) {
+            let timer = null;
+            try {
+                const controller = new AbortController();
+                timer = setTimeout(() => controller.abort(), 22000);
+
+                const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: promptText }] }],
+                        generationConfig: {
+                            temperature: 0.7,
+                            response_mime_type: "application/json"
+                        }
+                    })
+                });
+                clearTimeout(timer);
+
+                if (!response.ok) {
+                    const errJson = await response.json().catch(() => ({}));
+                    const err = new Error(errJson?.error?.message || `HTTP ${response.status}`);
+                    err.status = response.status;
+                    if (response.status === 401 || response.status === 403 || response.status === 429) {
+                        throw err;
+                    }
+                    if (response.status === 404) sawNotFound = true;
+                    throw err;
+                }
+
+                const data = await response.json();
+                const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (!textResponse) throw new Error("Réponse vide de Gemini");
+
+                let cleanJsonStr = textResponse.trim();
+                if (cleanJsonStr.startsWith('```')) {
+                    cleanJsonStr = cleanJsonStr.replace(/^```(json)?\n?/, '').replace(/\n?```$/, '').trim();
+                }
+
+                const parsed = JSON.parse(cleanJsonStr);
+                const suggestions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.suggestions) ? parsed.suggestions : []);
+                if (suggestions.length === 0) throw new Error("Aucune suggestion générée.");
+                return { ok: true, suggestions };
+            } catch (err) {
+                console.warn(`Échec suggestions Gemini avec ${model}:`, err);
+                if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+                    throw err;
+                }
+                lastError = err;
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+        }
+        return { ok: false, sawNotFound, lastError };
+    };
+
+    const models = await getGeminiCandidateModels(apiKey);
+    const firstTry = await attemptSuggest(models);
+    if (firstTry.ok) return firstTry.suggestions;
+
+    if (firstTry.sawNotFound && !cachedGeminiModels) {
+        const refreshed = await fetchAvailableGeminiModels(apiKey);
+        const retry = await attemptSuggest(refreshed);
+        if (retry.ok) return retry.suggestions;
+        if (retry.lastError) throw retry.lastError;
+    }
+
+    throw firstTry.lastError || new Error("Impossible de générer des suggestions pour le moment.");
+}
+
+function renderSuggestionsProfile(profile) {
+    const box = document.getElementById('suggestionsProfileBox');
+    if (!box) return;
+
+    const labels = [
+        { key: 'entree', label: '🥗 Entrées' },
+        { key: 'plat', label: '🍲 Plats' },
+        { key: 'dessert', label: '🍰 Desserts' },
+        { key: 'boisson', label: '🍹 Boissons' }
+    ];
+
+    const chips = labels.map(item => {
+        const count = profile.counts[item.key] || 0;
+        const isDom = profile.totalCount > 0 && item.key === profile.dominantType;
+        return `<span class="profile-stat-chip ${isDom ? 'dominant' : ''}">${item.label} : <strong>${count}</strong></span>`;
+    }).join('');
+
+    const kwsText = profile.topKeywords.length > 0
+        ? `Saveurs fréquentes : <strong>${escapeHtml(profile.topKeywords.slice(0, 6).join(', '))}</strong>`
+        : 'Ajoutez vos premières recettes pour affiner les suggestions !';
+
+    box.innerHTML = `
+        <div class="suggestions-profile-header">
+            <i class="fa-solid fa-book-open" style="color: var(--accent-soft);"></i>
+            <span>Votre carnet (${profile.totalCount} recette${profile.totalCount > 1 ? 's' : ''})</span>
+        </div>
+        <div class="suggestions-profile-chips">${chips}</div>
+        <div style="font-size: 0.82rem; color: var(--text-muted);">${kwsText}</div>
+    `;
+}
+
+function updateSuggestionsTypePillsUI() {
+    document.querySelectorAll('.suggest-type-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.suggestType === suggestionsSelectedType);
+    });
+}
+
+function updateSuggestionsAnchorChipUI() {
+    const chip = document.getElementById('suggestionsAnchorChip');
+    const titleEl = document.getElementById('suggestionsAnchorTitle');
+    if (!chip || !titleEl) return;
+
+    if (suggestionsAnchorRecipe) {
+        titleEl.textContent = suggestionsAnchorRecipe.title;
+        chip.classList.remove('hidden');
+    } else {
+        titleEl.textContent = '';
+        chip.classList.add('hidden');
+    }
+}
+
+async function saveSuggestedRecipeDirectly(item, btnEl) {
+    if (!supabaseClient) {
+        showToast("Sauvegarde impossible, base de données non connectée.", "error");
+        return;
+    }
+
+    const originalHtml = btnEl ? btnEl.innerHTML : '';
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Ajout...';
+    }
+
+    try {
+        const cleanType = ['entree', 'plat', 'dessert', 'boisson'].includes(item.type) ? item.type : 'plat';
+        const cleanKeywords = Array.isArray(item.keywords)
+            ? item.keywords.map(k => String(k || '').trim()).filter(Boolean)
+            : [];
+        if (!cleanKeywords.some(k => normalizeSuggestionToken(k).includes('idee'))) {
+            cleanKeywords.push('idée ia');
+        }
+
+        const recipeData = {
+            title: String(item.title || 'Nouvelle idée').trim(),
+            type: cleanType,
+            keywords: cleanKeywords,
+            content: formatStructuredRecipeText(item),
+            url: null,
+            image_url: null
+        };
+
+        const { error } = await supabaseClient.from('recipes').insert([recipeData]);
+        if (error) throw error;
+
+        if (btnEl) {
+            btnEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> Ajoutée au carnet';
+            btnEl.classList.remove('primary-btn');
+            btnEl.classList.add('ghost-btn');
+        }
+        await loadRecipes();
+        renderSuggestionsProfile(buildAnneCulinaryProfile(suggestionsSelectedType, suggestionsAnchorRecipe));
+        showToast(`« ${recipeData.title} » ajoutée à votre carnet !`, "success");
+    } catch (err) {
+        console.error("Erreur ajout suggestion:", err);
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.innerHTML = originalHtml;
+        }
+        showToast("Impossible d'ajouter cette recette pour le moment.", "error");
+    }
+}
+
+function openSuggestedRecipeInForm(item) {
+    const suggestionsModal = document.getElementById('suggestionsModal');
+    if (suggestionsModal) suggestionsModal.classList.add('hidden');
+
+    resetRecipeForm();
+    applyAiParsedRecipeToForm(item, [], 0);
+
+    const bannerText = document.getElementById('aiSuccessBannerText');
+    if (bannerText) {
+        bannerText.textContent = "Idée IA inspirée de vos recettes ! Ajustez-la si besoin puis appuyez sur « Enregistrer la recette ». ";
+    }
+    const modalTitle = document.getElementById('modalTitle');
+    if (modalTitle) {
+        modalTitle.textContent = "Personnaliser la recette proposée";
+    }
+
+    const recipeModal = document.getElementById('recipeModal');
+    if (recipeModal) {
+        recipeModal.classList.remove('hidden');
+        const scroll = recipeModal.querySelector('.modal-content');
+        if (scroll) scroll.scrollTop = 0;
+    }
+}
+
+function renderSuggestionsCards(suggestions) {
+    const grid = document.getElementById('suggestionsResultsGrid');
+    if (!grid) return;
+
+    if (!Array.isArray(suggestions) || suggestions.length === 0) {
+        grid.innerHTML = `
+            <div class="suggestions-empty-prompt">
+                <i class="fa-solid fa-utensils" style="font-size: 2rem; color: var(--accent-soft); margin-bottom: 0.5rem;"></i>
+                <p style="margin: 0 0 0.25rem 0; color: var(--text-heading); font-weight: 600;">Prêt à vous inspirer !</p>
+                <small>Choisissez un type ou cliquez sur « Proposer 4 idées » pour découvrir des recettes adaptées à votre carnet.</small>
+            </div>`;
+        return;
+    }
+
+    const typeLabels = {
+        entree: '🥗 Entrée',
+        plat: '🍲 Plat',
+        dessert: '🍰 Dessert',
+        boisson: '🍹 Boisson'
+    };
+
+    grid.innerHTML = '';
+    suggestions.forEach((item) => {
+        const card = document.createElement('article');
+        card.className = 'suggestion-card';
+
+        const safeType = ['entree', 'plat', 'dessert', 'boisson'].includes(item.type) ? item.type : 'plat';
+        const ingredientsList = Array.isArray(item.ingredients)
+            ? item.ingredients.map(i => `<li>${escapeHtml(i)}</li>`).join('')
+            : '';
+        const stepsList = Array.isArray(item.instructions)
+            ? item.instructions.map(s => `<li>${escapeHtml(s)}</li>`).join('')
+            : '';
+
+        card.innerHTML = `
+            <div class="suggestion-card-top">
+                <span class="recipe-type type-${safeType}">${typeLabels[safeType] || safeType}</span>
+                ${item.prepTime ? `<span class="suggestion-time-pill"><i class="fa-regular fa-clock"></i> ${escapeHtml(item.prepTime)}</span>` : ''}
+            </div>
+            <h3 class="suggestion-card-title">${escapeHtml(item.title || 'Idée recette')}</h3>
+            ${item.basedOn ? `<span class="suggestion-link-badge"><i class="fa-solid fa-link"></i> En lien avec : ${escapeHtml(item.basedOn)}</span>` : ''}
+            ${item.reason ? `<p class="suggestion-reason">« ${escapeHtml(item.reason)} »</p>` : ''}
+            <details class="suggestion-details">
+                <summary>Voir les ingrédients &amp; étapes (${item.servings || 4} pers.)</summary>
+                <div class="suggestion-details-body">
+                    ${ingredientsList ? `<div><strong>Ingrédients :</strong><ul>${ingredientsList}</ul></div>` : ''}
+                    ${stepsList ? `<div><strong>Préparation :</strong><ol>${stepsList}</ol></div>` : ''}
+                </div>
+            </details>
+            <div class="suggestion-card-actions">
+                <button type="button" class="btn primary-btn mini-btn save-suggestion-btn">
+                    <i class="fa-solid fa-plus"></i> Ajouter au carnet
+                </button>
+                <button type="button" class="btn ghost-btn mini-btn edit-suggestion-btn">
+                    <i class="fa-solid fa-pen"></i> Modifier
+                </button>
+            </div>
+        `;
+
+        const saveBtn = card.querySelector('.save-suggestion-btn');
+        const editBtn = card.querySelector('.edit-suggestion-btn');
+        if (saveBtn) saveBtn.addEventListener('click', () => saveSuggestedRecipeDirectly(item, saveBtn));
+        if (editBtn) editBtn.addEventListener('click', () => openSuggestedRecipeInForm(item));
+
+        grid.appendChild(card);
+    });
+}
+
+async function generateAiRecipeSuggestions() {
+    if (isGeneratingSuggestions) return;
+    isGeneratingSuggestions = true;
+
+    const genBtn = document.getElementById('generateSuggestionsBtn');
+    const loadingBox = document.getElementById('suggestionsLoadingBox');
+    const errorBox = document.getElementById('suggestionsErrorBox');
+    const cravingInput = document.getElementById('suggestionsCravingInput');
+
+    if (genBtn) genBtn.disabled = true;
+    if (errorBox) {
+        errorBox.classList.add('hidden');
+        errorBox.innerHTML = '';
+    }
+
+    try {
+        const { ready, apiKey } = await ensureGeminiVisionReady();
+        if (!ready) {
+            if (errorBox) {
+                renderInlineError(errorBox, {
+                    code: 'INVALID_KEY',
+                    title: 'Clé IA Google Gemini requise',
+                    message: 'Configurez votre clé gratuite (1 fois) pour que l’IA vous propose des recettes personnalisées.',
+                    retryable: true,
+                    actionType: 'open-ai-settings',
+                    actionLabel: 'Configurer l’IA'
+                }, {
+                    onRetry: () => generateAiRecipeSuggestions(),
+                    onDismiss: () => errorBox.classList.add('hidden')
+                });
+            }
+            return;
+        }
+
+        if (loadingBox) loadingBox.classList.remove('hidden');
+
+        const profile = buildAnneCulinaryProfile(suggestionsSelectedType, suggestionsAnchorRecipe);
+        renderSuggestionsProfile(profile);
+
+        const craving = cravingInput ? cravingInput.value.trim() : '';
+        const suggestions = await callGeminiSuggestions(apiKey, profile, craving);
+        lastGeneratedSuggestions = suggestions;
+        renderSuggestionsCards(suggestions);
+    } catch (err) {
+        console.error("Erreur génération suggestions:", err);
+        const classified = classifyAppError(err, 'suggestions');
+        if (errorBox) {
+            renderInlineError(errorBox, classified, {
+                onRetry: () => generateAiRecipeSuggestions(),
+                onDismiss: () => errorBox.classList.add('hidden')
+            });
+        }
+        showToast(`${classified.title} : ${classified.message}`, "error");
+    } finally {
+        isGeneratingSuggestions = false;
+        if (genBtn) genBtn.disabled = false;
+        if (loadingBox) loadingBox.classList.add('hidden');
+    }
+}
+
+function openSuggestionsModal({ anchorRecipe = null, preselectType = null, autoRun = false } = {}) {
+    const modal = document.getElementById('suggestionsModal');
+    if (!modal) return;
+
+    suggestionsAnchorRecipe = anchorRecipe || null;
+
+    if (anchorRecipe && ['entree', 'plat', 'dessert', 'boisson'].includes(anchorRecipe.type)) {
+        suggestionsSelectedType = anchorRecipe.type;
+    } else if (preselectType) {
+        suggestionsSelectedType = preselectType;
+    } else {
+        const activeFilter = document.getElementById('typeFilter')?.value;
+        suggestionsSelectedType = (activeFilter && activeFilter !== 'all') ? activeFilter : 'auto';
+    }
+
+    updateSuggestionsTypePillsUI();
+    updateSuggestionsAnchorChipUI();
+
+    const profile = buildAnneCulinaryProfile(suggestionsSelectedType, suggestionsAnchorRecipe);
+    renderSuggestionsProfile(profile);
+
+    const errBox = document.getElementById('suggestionsErrorBox');
+    if (errBox) {
+        errBox.classList.add('hidden');
+        errBox.innerHTML = '';
+    }
+
+    if (lastGeneratedSuggestions.length === 0 || anchorRecipe) {
+        renderSuggestionsCards([]);
+    }
+
+    modal.classList.remove('hidden');
+
+    if (autoRun || (lastGeneratedSuggestions.length === 0 && !isGeneratingSuggestions)) {
+        generateAiRecipeSuggestions();
+    }
+}
+
+function setupSuggestionsModal() {
+    const openBtn = document.getElementById('openSuggestionsBtn');
+    const modal = document.getElementById('suggestionsModal');
+    const closeBtn = document.querySelector('.suggestions-close-btn');
+    const generateBtn = document.getElementById('generateSuggestionsBtn');
+    const clearAnchorBtn = document.getElementById('clearSuggestionsAnchorBtn');
+    const cravingInput = document.getElementById('suggestionsCravingInput');
+
+    if (openBtn) {
+        openBtn.addEventListener('click', () => {
+            openSuggestionsModal({ anchorRecipe: null, autoRun: lastGeneratedSuggestions.length === 0 });
+        });
+    }
+
+    if (closeBtn && modal) {
+        closeBtn.addEventListener('click', () => modal.classList.add('hidden'));
+    }
+
+    document.querySelectorAll('.suggest-type-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+            suggestionsSelectedType = btn.dataset.suggestType || 'auto';
+            updateSuggestionsTypePillsUI();
+            const profile = buildAnneCulinaryProfile(suggestionsSelectedType, suggestionsAnchorRecipe);
+            renderSuggestionsProfile(profile);
+        });
+    });
+
+    if (clearAnchorBtn) {
+        clearAnchorBtn.addEventListener('click', () => {
+            suggestionsAnchorRecipe = null;
+            updateSuggestionsAnchorChipUI();
+            const profile = buildAnneCulinaryProfile(suggestionsSelectedType, null);
+            renderSuggestionsProfile(profile);
+        });
+    }
+
+    if (generateBtn) {
+        generateBtn.addEventListener('click', () => {
+            generateAiRecipeSuggestions();
+        });
+    }
+
+    if (cravingInput) {
+        cravingInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                generateAiRecipeSuggestions();
+            }
+        });
+    }
+}
+
 function showToast(message, type = 'info') {
     const container = document.getElementById('toastContainer');
     if (!container) return;

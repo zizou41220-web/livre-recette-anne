@@ -507,5 +507,107 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
     }
   }
 
+  // 7. Suggestions de recettes personnalisées selon le carnet
+  if (action === "gemini-suggest") {
+    const rawProfile = (body.profile && typeof body.profile === "object")
+      ? (body.profile as Record<string, unknown>)
+      : {};
+    const craving = String(body.craving || "").trim().slice(0, 200);
+
+    const counts = (rawProfile.counts && typeof rawProfile.counts === "object")
+      ? (rawProfile.counts as Record<string, unknown>)
+      : {};
+    const totalCount = Number(rawProfile.totalCount) || 0;
+    const dominantType = String(rawProfile.dominantType || "plat");
+    const preferredType = String(rawProfile.preferredType || "auto");
+    const topKeywords = Array.isArray(rawProfile.topKeywords)
+      ? rawProfile.topKeywords.slice(0, 12).map((k) => String(k || "").slice(0, 40)).filter(Boolean)
+      : [];
+    const favoriteTitles = Array.isArray(rawProfile.favoriteTitles)
+      ? rawProfile.favoriteTitles.slice(0, 10).map((t) => String(t || "").slice(0, 80)).filter(Boolean)
+      : [];
+    const existingTitles = Array.isArray(rawProfile.existingTitles)
+      ? rawProfile.existingTitles.slice(0, 60).map((t) => String(t || "").slice(0, 80)).filter(Boolean)
+      : [];
+    const sampleRecipes = Array.isArray(rawProfile.sampleRecipes)
+      ? rawProfile.sampleRecipes.slice(0, 12).map((item) => {
+          const r = (item && typeof item === "object") ? (item as Record<string, unknown>) : {};
+          return `${String(r.title || "").slice(0, 80)} [${String(r.type || "plat")}]`;
+        })
+      : [];
+
+    const anchorObj = (rawProfile.anchorRecipe && typeof rawProfile.anchorRecipe === "object")
+      ? (rawProfile.anchorRecipe as Record<string, unknown>)
+      : null;
+    const anchorText = anchorObj
+      ? `\nRECETTE D'INSPIRATION PRINCIPALE : "${String(anchorObj.title || "").slice(0, 80)}" (type: ${String(anchorObj.type || "plat")}).`
+      : "";
+    const cravingText = craving
+      ? `\nENVIE PARTICULIÈRE D'ANNE : "${craving}".`
+      : "";
+
+    const typeInstruction = preferredType !== "auto"
+      ? `Propose UNIQUEMENT des recettes de catégorie "${preferredType}".`
+      : `Appuie-toi en priorité sur les types les plus présents dans le carnet d'Anne (catégorie dominante : "${dominantType}").`;
+
+    const promptText = `Tu es le chef cuisinier personnel d'Anne, spécialiste de la cuisine familiale française gourmande et accessible.
+Voici l'analyse du carnet d'Anne (${totalCount} recettes enregistrées) :
+- Répartition : Entrées (${Number(counts.entree) || 0}), Plats (${Number(counts.plat) || 0}), Desserts (${Number(counts.dessert) || 0}), Boissons (${Number(counts.boisson) || 0})
+- Saveurs et mots-clés fréquents : ${topKeywords.join(", ") || "cuisine familiale variée"}
+- Coups de cœur (Favoris) : ${favoriteTitles.join(", ") || "non précisés"}
+- Exemples du carnet : ${sampleRecipes.join(" ; ") || "aucune pour le moment"}${anchorText}${cravingText}
+
+CONSIGNE :
+${typeInstruction}
+Propose exactement 4 NOUVELLES recettes complètes, appétissantes et réalistes, en lien clair avec ce qu'Anne aime déjà cuisiner.
+INTERDIT de proposer des titres déjà présents dans son carnet : ${existingTitles.join(" | ") || "aucun"}.
+
+Réponds STRICTEMENT avec un JSON valide (aucun texte autour) :
+{
+  "suggestions": [
+    {
+      "title": "Nom appétissant de la recette",
+      "type": "entree" | "plat" | "dessert" | "boisson",
+      "servings": 4,
+      "prepTime": "30 min",
+      "basedOn": "Nom d'une recette du carnet d'Anne ou du type dominant",
+      "reason": "Courte phrase chaleureuse expliquant le lien avec ses recettes déjà enregistrées.",
+      "keywords": ["mot-clé 1", "mot-clé 2", "mot-clé 3"],
+      "ingredients": ["250 g de ...", "3 œufs"],
+      "instructions": ["Étape 1...", "Étape 2..."]
+    }
+  ]
+}`;
+
+    const result = await callGeminiServer(
+      serverGeminiKey,
+      {
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: {
+          temperature: 0.7,
+          response_mime_type: "application/json",
+        },
+      },
+      22000
+    );
+
+    if (!result.ok || !result.text) {
+      return jsonResponse({ ok: false, status: result.status, code: result.code, error: result.error }, result.status);
+    }
+
+    try {
+      const parsed = parseGeminiJson(result.text) as Record<string, unknown> | unknown[];
+      const suggestions = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.suggestions) ? parsed.suggestions : []);
+      return jsonResponse({ ok: true, suggestions, model: result.model });
+    } catch {
+      return jsonResponse(
+        { ok: false, status: 502, code: "INVALID_AI_JSON", error: "L'IA n'a pas pu structurer les suggestions." },
+        502
+      );
+    }
+  }
+
   return jsonResponse({ ok: false, status: 400, code: "UNKNOWN_ACTION", error: `Action inconnue : ${action}` }, 400);
 });
