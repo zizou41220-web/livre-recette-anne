@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Livre de recettes d'Anne</title>
     
     <!-- PWA & Mobile Meta Tags -->
@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=19">
+    <link rel="stylesheet" href="style.css?v=20">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -38,10 +38,13 @@
                     </div>
                 </div>
                 <div class="header-quick-toggles">
-                    <button type="button" id="themeToggleBtn" class="icon-btn" title="Passer au thème clair (Carnet Papier)">
+                    <button type="button" id="mobInstallPwaBtn" class="icon-btn mobile-only-btn hidden" title="Installer l'application" aria-label="Installer l'application">
+                        <i class="fa-solid fa-download"></i>
+                    </button>
+                    <button type="button" id="themeToggleBtn" class="icon-btn" title="Passer au thème clair (Carnet Papier)" aria-label="Changer le thème d'affichage">
                         <i class="fa-solid fa-sun"></i>
                     </button>
-                    <button type="button" id="mobDeviceQuickBtn" class="icon-btn mobile-only-btn" title="Partager sur Smartphone / QR Code">
+                    <button type="button" id="mobDeviceQuickBtn" class="icon-btn mobile-only-btn" title="Partager sur Smartphone / QR Code" aria-label="Partager sur Smartphone et QR Code">
                         <i class="fa-solid fa-qrcode"></i>
                     </button>
                 </div>
@@ -49,27 +52,27 @@
 
             <!-- Top Actions (Desktop / Tablet) -->
             <div class="header-actions desktop-only-actions">
-                <button id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
+                <button type="button" id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
                     <i class="fa-solid fa-cart-shopping"></i>
                     <span>Courses (<span id="groceryCountBadge">0</span>)</span>
                 </button>
-                <button id="openScannerBtn" class="btn scan-btn" title="Prendre une photo et rédiger ou scanner">
+                <button type="button" id="openScannerBtn" class="btn scan-btn" title="Prendre une photo et rédiger ou scanner">
                     <i class="fa-solid fa-camera"></i>
                     <span>Scanner / Photo</span>
                 </button>
-                <button id="addRecipeBtn" class="btn primary-btn" title="Ajouter une recette manuellement">
+                <button type="button" id="addRecipeBtn" class="btn primary-btn" title="Ajouter une recette manuellement">
                     <i class="fa-solid fa-plus"></i>
                     <span>Nouvelle Recette</span>
                 </button>
-                <button id="openAiSettingsBtn" class="btn ghost-btn" title="Configurer l'IA Google Gemini (lecture manuscrite)">
+                <button type="button" id="openAiSettingsBtn" class="btn ghost-btn" title="Configurer l'IA Google Gemini (lecture manuscrite)">
                     <i class="fa-solid fa-wand-magic-sparkles"></i>
                     <span id="headerAiBadge">IA Gemini</span>
                 </button>
-                <button id="deviceSyncBtn" class="btn ghost-btn" title="Utiliser sur Smartphone et PC">
+                <button type="button" id="deviceSyncBtn" class="btn ghost-btn" title="Utiliser sur Smartphone et PC">
                     <i class="fa-solid fa-mobile-screen-button"></i>
                     <span>Smartphone & PC</span>
                 </button>
-                <button id="installPwaBtn" class="btn install-btn hidden" title="Installer l'application sur cet appareil">
+                <button type="button" id="installPwaBtn" class="btn install-btn hidden" title="Installer l'application sur cet appareil">
                     <i class="fa-solid fa-download"></i>
                     <span>Installer l'App</span>
                 </button>
@@ -79,11 +82,11 @@
             <div class="search-filter-bar">
                 <div class="search-top-row">
                     <div class="search-box">
-                        <i class="fa-solid fa-magnifying-glass search-icon"></i>
-                        <input type="text" id="searchInput" placeholder="Rechercher une recette, un ingrédient (ex: chocolat, cannelle, pommes)...">
-                        <button id="clearSearchBtn" class="clear-search hidden" title="Effacer la recherche">&times;</button>
+                        <i class="fa-solid fa-magnifying-glass search-icon" aria-hidden="true"></i>
+                        <input type="text" id="searchInput" aria-label="Rechercher une recette ou un ingrédient" placeholder="Rechercher une recette, un ingrédient (ex: chocolat, cannelle, pommes)...">
+                        <button type="button" id="clearSearchBtn" class="clear-search hidden" title="Effacer la recherche" aria-label="Effacer la recherche">&times;</button>
                     </div>
-                    <button type="button" id="randomRecipeBtn" class="btn ghost-btn random-idea-btn" title="Tirer une recette au hasard pour ce soir">
+                    <button type="button" id="randomRecipeBtn" class="btn ghost-btn random-idea-btn" title="Tirer une recette au hasard pour ce soir" aria-label="Idée du jour : tirer une recette au hasard">
                         <i class="fa-solid fa-dice"></i>
                         <span>Idée du jour</span>
                     </button>
@@ -94,7 +97,7 @@
                 </div>
 
                 <input type="hidden" id="typeFilter" value="all">
-                <div class="category-pills-bar" role="tablist" aria-label="Filtrer par catégorie de recette">
+                <div class="category-pills-bar" role="group" aria-label="Filtrer par catégorie de recette">
                     <button type="button" class="cat-pill active" data-cat="all">
                         🍽️ Tout <span class="pill-count" id="catCountAll">0</span>
                     </button>
@@ -111,10 +114,10 @@
                         🍹 Boissons <span class="pill-count" id="catCountBoisson">0</span>
                     </button>
                     <span class="pills-divider" aria-hidden="true"></span>
-                    <button id="filterFavOnlyBtn" class="filter-chip" title="Afficher uniquement les recettes favorites (Coup de cœur)">
-                        <i class="fa-solid fa-heart" style="color: #f43f5e;"></i> Favoris <span class="pill-count" id="favFilterCount">0</span>
+                    <button type="button" id="filterFavOnlyBtn" class="filter-chip" title="Afficher uniquement les recettes favorites (Coup de cœur)">
+                        <i class="fa-solid fa-heart fav-heart-icon"></i> Favoris <span class="pill-count" id="favFilterCount">0</span>
                     </button>
-                    <button id="filterScanOnlyBtn" class="filter-chip" title="Afficher uniquement les scans et recettes manuscrites">
+                    <button type="button" id="filterScanOnlyBtn" class="filter-chip" title="Afficher uniquement les scans et recettes manuscrites">
                         <i class="fa-solid fa-file-pen"></i> Manuscrits <span class="pill-count" id="scanFilterCount">0</span>
                     </button>
                 </div>
@@ -123,12 +126,12 @@
 
         <!-- Stats / Recipe count badge -->
         <div class="status-bar">
-            <span id="recipesCount"><i class="fa-solid fa-book"></i> Chargement...</span>
-            <div style="display: flex; align-items: center; gap: 0.75rem;">
+            <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
+            <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v19 Pro
+                    <i class="fa-solid fa-code-branch"></i> v20 Pro
                 </span>
-                <span class="sync-indicator" title="Synchronisation active via le cloud Supabase">
+                <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
                 </span>
             </div>
@@ -141,28 +144,29 @@
     </div>
 
     <!-- Mobile Bottom Navigation (Visible on Smartphone) -->
-    <nav class="mobile-bottom-nav">
-        <button id="mobHomeBtn" class="mob-nav-item active" title="Accueil">
+    <nav class="mobile-bottom-nav" aria-label="Navigation principale">
+        <button type="button" id="mobHomeBtn" class="mob-nav-item active" title="Accueil">
             <i class="fa-solid fa-utensils"></i>
             <span>Recettes</span>
         </button>
-        <button id="mobFavBtn" class="mob-nav-item" title="Favoris">
+        <button type="button" id="mobFavBtn" class="mob-nav-item" title="Favoris">
             <i class="fa-solid fa-heart"></i>
             <span>Favoris</span>
         </button>
-        <button id="mobGroceryBtn" class="mob-nav-item" title="Liste de courses">
+        <button type="button" id="mobGroceryBtn" class="mob-nav-item" title="Liste de courses">
             <i class="fa-solid fa-cart-shopping"></i>
+            <span id="mobGroceryCountBadge" class="mob-badge hidden">0</span>
             <span>Courses</span>
         </button>
-        <button id="mobScanBtn" class="mob-nav-item highlight" title="Scanner ou Photographier une recette">
+        <button type="button" id="mobScanBtn" class="mob-nav-item highlight" title="Scanner ou Photographier une recette">
             <i class="fa-solid fa-camera"></i>
             <span>Scanner</span>
         </button>
-        <button id="mobAddBtn" class="mob-nav-item" title="Ajouter une recette">
+        <button type="button" id="mobAddBtn" class="mob-nav-item" title="Ajouter une recette">
             <i class="fa-solid fa-plus-circle"></i>
             <span>Ajouter</span>
         </button>
-        <button id="mobAiBtn" class="mob-nav-item" title="État de l'IA Google Gemini (Sync Smartphone)">
+        <button type="button" id="mobAiBtn" class="mob-nav-item" title="État de l'IA Google Gemini (Sync Smartphone)">
             <i class="fa-solid fa-wand-magic-sparkles"></i>
             <span id="mobAiBadgeText">IA Prête</span>
         </button>
@@ -173,7 +177,7 @@
     <!-- ============================================== -->
     <div id="scannerModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="scannerModalTitle">
         <div class="modal-content glass-panel scanner-modal-content">
-            <span class="close-btn scanner-close-btn">&times;</span>
+            <button type="button" class="close-btn scanner-close-btn" aria-label="Fermer le scanner">&times;</button>
             <h2 id="scannerModalTitle"><i class="fa-solid fa-camera-retro"></i> Scanner ou Photographier une Recette</h2>
             <p class="modal-desc">Prenez en photo ou collez une recette (manuscrite, livre ou capture d'écran) : <strong>l'IA l'analyse et la retranscrit automatiquement</strong> dans votre carnet.</p>
 
@@ -214,7 +218,7 @@
             <!-- Étape 2 : Atelier de Retouche & Rendu (affiché après sélection) -->
             <div id="scanEditorArea" class="scan-editor-area hidden">
                 <!-- Barre de progression IA / OCR tout en haut pour visibilité immédiate sur mobile -->
-                <div id="ocrProgressContainer" class="ocr-progress-container hidden">
+                <div id="ocrProgressContainer" class="ocr-progress-container hidden" role="status" aria-live="polite">
                     <div class="ocr-status-text">
                         <i class="fa-solid fa-spinner fa-spin"></i>
                         <span id="ocrStatusMsg">Traitement en cours...</span>
@@ -222,7 +226,7 @@
                     <div class="progress-bar-bg">
                         <div id="ocrProgressBar" class="progress-bar-fill" style="width: 10%;"></div>
                     </div>
-                    <small id="ocrEngineNote" style="color: var(--text-muted); display: block; margin-top: 0.5rem; text-align: center;">
+                    <small id="ocrEngineNote" class="ocr-engine-note">
                         Lecture et analyse culinaire via l'IA de vision Google Gemini...
                     </small>
                 </div>
@@ -301,7 +305,7 @@
                 <!-- Les 2 Choix Principaux de l'Utilisateur -->
                 <div class="scan-decision-box">
                     <div class="decision-card" id="chooseOcrBtn">
-                        <div class="decision-icon"><i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i></div>
+                        <div class="decision-icon"><i class="fa-solid fa-wand-magic-sparkles accent-icon"></i></div>
                         <div class="decision-body">
                             <h3>1. Rédiger via IA Google Gemini</h3>
                             <p>L'intelligence artificielle déchiffre l'<strong>écriture manuscrite</strong> (même difficile) et extrait fidèlement le titre, les ingrédients et les instructions.</p>
@@ -310,7 +314,7 @@
                                 <button type="button" id="scannerConfigureAiBtn" class="link-btn"><i class="fa-solid fa-gear"></i> Configurer la clé gratuite</button>
                             </div>
                         </div>
-                        <button class="btn decision-action-btn primary-btn">
+                        <button type="button" class="btn decision-action-btn primary-btn">
                             <i class="fa-solid fa-magic"></i> Rédiger via IA Gemini
                         </button>
                     </div>
@@ -321,7 +325,7 @@
                             <h3>2. Garder comme Scan Manuscrit</h3>
                             <p>Conserve le charme authentique de l'écriture manuscrite avec le <strong>rendu document propre</strong> et zoom haute définition.</p>
                         </div>
-                        <button class="btn decision-action-btn secondary-btn">
+                        <button type="button" class="btn decision-action-btn secondary-btn">
                             <i class="fa-solid fa-file-signature"></i> Conserver le Scan
                         </button>
                     </div>
@@ -345,9 +349,9 @@
     <!-- ============================================== -->
     <!-- MODAL 2 : VISUALISATION COMPLÈTE DE RECETTE    -->
     <!-- ============================================== -->
-    <div id="viewRecipeModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div id="viewRecipeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="viewModalTitle">
         <div class="modal-content glass-panel view-recipe-modal-content">
-            <span class="close-btn view-close-btn">&times;</span>
+            <button type="button" class="close-btn view-close-btn" aria-label="Fermer la recette">&times;</button>
             <div id="viewHeroBanner" class="view-hero-banner hidden"></div>
             
             <div class="view-header">
@@ -357,21 +361,21 @@
                     <h2 id="viewModalTitle">Titre de la recette</h2>
                 </div>
                 <div class="view-header-actions">
-                    <button id="viewCookModeBtn" class="btn primary-btn mini-btn" title="Lancer le Mode Cuisine plein écran (anti-veille)">
+                    <button type="button" id="viewCookModeBtn" class="btn primary-btn mini-btn" title="Lancer le Mode Cuisine plein écran (anti-veille)">
                         <i class="fa-solid fa-fire-burner"></i>
                         <span>Cuisiner</span>
                     </button>
-                    <button id="viewAddGroceryBtn" class="btn ghost-btn mini-btn" title="Ajouter les ingrédients à la liste de courses">
+                    <button type="button" id="viewAddGroceryBtn" class="btn ghost-btn mini-btn" title="Ajouter les ingrédients à la liste de courses">
                         <i class="fa-solid fa-cart-plus"></i>
                         <span>+ Courses</span>
                     </button>
-                    <button id="viewFavBtn" class="btn icon-btn" title="Ajouter/Retirer des favoris">
+                    <button type="button" id="viewFavBtn" class="btn icon-btn" title="Ajouter/Retirer des favoris" aria-label="Ajouter ou retirer des favoris">
                         <i class="fa-regular fa-heart"></i>
                     </button>
-                    <button id="viewPrintBtn" class="btn icon-btn" title="Imprimer cette recette">
+                    <button type="button" id="viewPrintBtn" class="btn icon-btn" title="Imprimer cette recette" aria-label="Imprimer cette recette">
                         <i class="fa-solid fa-print"></i>
                     </button>
-                    <button id="viewEditBtn" class="btn icon-btn" title="Modifier cette recette">
+                    <button type="button" id="viewEditBtn" class="btn icon-btn" title="Modifier cette recette" aria-label="Modifier cette recette">
                         <i class="fa-solid fa-pen"></i>
                     </button>
                 </div>
@@ -381,11 +385,11 @@
 
             <!-- Navigation entre les pages pour les recettes multi-pages -->
             <div id="viewPagesNav" class="view-pages-nav hidden">
-                <button type="button" id="viewPrevPageBtn" class="icon-control-btn" title="Page précédente">
+                <button type="button" id="viewPrevPageBtn" class="icon-control-btn" title="Page précédente" aria-label="Page précédente">
                     <i class="fa-solid fa-chevron-left"></i>
                 </button>
-                <span id="viewPageIndicator" style="font-weight: 600; font-size: 0.9rem; color: #fda4af;">Page 1 sur 2</span>
-                <button type="button" id="viewNextPageBtn" class="icon-control-btn" title="Page suivante">
+                <span id="viewPageIndicator" class="view-page-indicator">Page 1 sur 2</span>
+                <button type="button" id="viewNextPageBtn" class="icon-control-btn" title="Page suivante" aria-label="Page suivante">
                     <i class="fa-solid fa-chevron-right"></i>
                 </button>
             </div>
@@ -400,9 +404,9 @@
     <!-- ============================================== -->
     <!-- MODAL 3 : AJOUTER / MODIFIER UNE RECETTE       -->
     <!-- ============================================== -->
-    <div id="recipeModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div id="recipeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
         <div class="modal-content glass-panel form-modal-content">
-            <span class="close-btn form-close-btn">&times;</span>
+            <button type="button" class="close-btn form-close-btn" aria-label="Fermer le formulaire">&times;</button>
             <h2 id="modalTitle">Ajouter une recette</h2>
 
             <div id="aiSuccessBanner" class="ai-success-banner hidden">
@@ -470,7 +474,7 @@ PRÉPARATION :
 
                 <!-- Onglet 2 : Photo / Scan -->
                 <div class="tab-content" id="image-tab">
-                    <div id="formAiProgress" class="ocr-progress-container hidden" style="margin-bottom: 0.85rem;">
+                    <div id="formAiProgress" class="ocr-progress-container hidden" role="status" aria-live="polite" style="margin-bottom: 0.85rem;">
                         <div class="ocr-status-text">
                             <i class="fa-solid fa-spinner fa-spin"></i>
                             <span id="formAiProgressText">Analyse et retranscription IA de l'image en cours...</span>
@@ -489,7 +493,7 @@ PRÉPARATION :
                             <i class="fa-regular fa-paste"></i> Coller une image copiée (IA auto)
                         </button>
                         <div class="or-separator"><span>OU importer un fichier (IA auto)</span></div>
-                        <input type="file" id="recipeImage" accept="image/*" multiple>
+                        <input type="file" id="recipeImage" accept="image/*" multiple aria-label="Importer un ou plusieurs fichiers image de recette">
                     </div>
                 </div>
 
@@ -505,19 +509,19 @@ PRÉPARATION :
                     </div>
 
                     <!-- Sélecteur de portions par personne pour l'import -->
-                    <div class="url-portions-selector" style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); border: 1px solid var(--glass-border); padding: 0.6rem 0.9rem; border-radius: var(--radius-sm); margin: 0.75rem 0 0.25rem 0; flex-wrap: wrap; gap: 0.5rem;">
-                        <span style="font-size: 0.88rem; color: var(--text-muted);"><i class="fa-solid fa-users" style="color: #fda4af;"></i> Nombre de personnes souhaité :</span>
-                        <div style="display: flex; align-items: center; gap: 0.5rem;">
-                            <button type="button" id="importPortionMinusBtn" class="btn icon-btn mini-btn" title="Moins de personnes">-</button>
-                            <span id="importPortionsDisplay" style="font-weight: 700; color: #fda4af; min-width: 65px; text-align: center;">4 pers.</span>
-                            <button type="button" id="importPortionPlusBtn" class="btn icon-btn mini-btn" title="Plus de personnes">+</button>
+                    <div class="url-portions-selector">
+                        <span class="url-portions-label"><i class="fa-solid fa-users accent-icon"></i> Nombre de personnes souhaité :</span>
+                        <div class="url-portions-controls">
+                            <button type="button" id="importPortionMinusBtn" class="btn icon-btn mini-btn" title="Moins de personnes" aria-label="Diminuer le nombre de personnes">-</button>
+                            <span id="importPortionsDisplay" class="url-portions-val">4 pers.</span>
+                            <button type="button" id="importPortionPlusBtn" class="btn icon-btn mini-btn" title="Plus de personnes" aria-label="Augmenter le nombre de personnes">+</button>
                             <input type="hidden" id="importPortionsInput" value="4">
                         </div>
                     </div>
 
-                    <div id="urlImportStatus" class="url-import-status hidden"></div>
-                    <small style="color: var(--text-muted); margin-top: 0.25rem; display: block;">
-                        <i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> <strong>Magique :</strong> Cliquez sur « Importer » pour remplir automatiquement tous les ingrédients ajustés par personne, les étapes et la photo du plat !
+                    <div id="urlImportStatus" class="url-import-status hidden" role="status" aria-live="polite"></div>
+                    <small class="url-import-hint">
+                        <i class="fa-solid fa-wand-magic-sparkles accent-icon"></i> <strong>Magique :</strong> Cliquez sur « Importer » pour remplir automatiquement tous les ingrédients ajustés par personne, les étapes et la photo du plat !
                     </small>
                 </div>
 
@@ -531,10 +535,10 @@ PRÉPARATION :
     <!-- ============================================== -->
     <!-- MODAL 4 : GUIDE SMARTPHONE & PC + QR CODE      -->
     <!-- ============================================== -->
-    <div id="deviceModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div id="deviceModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="deviceModalTitle">
         <div class="modal-content glass-panel device-modal-content">
-            <span class="close-btn device-close-btn">&times;</span>
-            <h2><i class="fa-solid fa-mobile-screen-button"></i> Utiliser sur Smartphone & PC</h2>
+            <button type="button" class="close-btn device-close-btn" aria-label="Fermer le guide Smartphone et PC">&times;</button>
+            <h2 id="deviceModalTitle"><i class="fa-solid fa-mobile-screen-button"></i> Utiliser sur Smartphone & PC</h2>
             <p class="modal-desc">Votre livre de recettes est synchronisé en temps réel dans le cloud. Vos recettes et photos sont instantanément accessibles partout !</p>
 
             <div class="sync-banner">
@@ -549,34 +553,34 @@ PRÉPARATION :
             <div class="qr-container">
                 <h3>Scanner avec l'appareil photo de votre smartphone :</h3>
                 
-                <div class="url-mode-selector" style="display: flex; gap: 0.5rem; justify-content: center; margin-bottom: 1rem; flex-wrap: wrap;">
-                    <button type="button" id="useOnlineUrlBtn" class="btn filter-chip active" style="font-size: 0.85rem;">
+                <div class="url-mode-selector">
+                    <button type="button" id="useOnlineUrlBtn" class="filter-chip active">
                         <i class="fa-solid fa-globe"></i> En ligne GitHub Pages (Partout & 4G)
                     </button>
-                    <button type="button" id="useWifiIpBtn" class="btn filter-chip" style="font-size: 0.85rem;">
+                    <button type="button" id="useWifiIpBtn" class="filter-chip">
                         <i class="fa-solid fa-wifi"></i> Wi-Fi local (Serveur PC)
                     </button>
                 </div>
 
                 <div id="qrcodeWrapper" class="qr-code-wrapper">
-                    <img id="qrCodeImg" alt="QR Code pour smartphone" src="" style="width: 200px; height: 200px; border-radius: 0.5rem; background: white; padding: 0.6rem; display: block; margin: 0 auto;">
+                    <img id="qrCodeImg" class="qr-code-img" alt="QR Code pour smartphone">
                 </div>
                 
-                <div style="max-width: 460px; margin: 0.75rem auto 0;">
-                    <label for="customPhoneUrlInput" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">Adresse ouverte par le QR code :</label>
-                    <div style="display: flex; gap: 0.5rem;">
-                        <input type="text" id="customPhoneUrlInput" style="flex: 1; font-size: 0.85rem; padding: 0.5rem 0.75rem;" placeholder="https://zizou41220-web.github.io/livre-recette-anne/">
-                        <button id="copyUrlBtn" class="btn ghost-btn mini-btn" title="Copier l'adresse">
+                <div class="qr-url-field">
+                    <label for="customPhoneUrlInput" class="qr-url-label">Adresse ouverte par le QR code :</label>
+                    <div class="qr-url-row">
+                        <input type="text" id="customPhoneUrlInput" class="qr-url-input" placeholder="https://zizou41220-web.github.io/livre-recette-anne/">
+                        <button type="button" id="copyUrlBtn" class="btn ghost-btn mini-btn" title="Copier l'adresse">
                             <i class="fa-regular fa-copy"></i> Copier
                         </button>
                     </div>
                 </div>
 
                 <!-- Note d'aide -->
-                <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin-top: 1rem; text-align: left; font-size: 0.82rem; line-height: 1.5;">
-                    <strong style="color: #6ee7b7;"><i class="fa-solid fa-circle-info"></i> Quel mode choisir ?</strong>
-                    <ul style="padding-left: 1.25rem; margin-top: 0.35rem; color: var(--text-muted);">
-                        <li><strong>En ligne GitHub Pages (Recommandé) :</strong> Fonctionne partout (Wi-Fi, 4G/5G, en courses, même lorsque votre PC est éteint) via <a href="https://zizou41220-web.github.io/livre-recette-anne/" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">zizou41220-web.github.io/livre-recette-anne</a>.</li>
+                <div class="qr-help-box">
+                    <strong class="qr-help-title"><i class="fa-solid fa-circle-info"></i> Quel mode choisir ?</strong>
+                    <ul class="qr-help-list">
+                        <li><strong>En ligne GitHub Pages (Recommandé) :</strong> Fonctionne partout (Wi-Fi, 4G/5G, en courses, même lorsque votre PC est éteint) via <a href="https://zizou41220-web.github.io/livre-recette-anne/" target="_blank" rel="noopener noreferrer" class="qr-help-link">zizou41220-web.github.io/livre-recette-anne</a>.</li>
                         <li><strong>Wi-Fi local :</strong> Utilise le serveur local lancé sur votre PC (votre smartphone doit être sur le même réseau Wi-Fi).</li>
                     </ul>
                 </div>
@@ -625,8 +629,8 @@ PRÉPARATION :
     <!-- ============================================== -->
     <div id="aiSettingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="aiModalTitle">
         <div class="modal-content glass-panel ai-modal-content">
-            <span class="close-btn ai-close-btn">&times;</span>
-            <h2 id="aiModalTitle"><i class="fa-solid fa-wand-magic-sparkles" style="color: #fda4af;"></i> Intelligence Artificielle Google Gemini</h2>
+            <button type="button" class="close-btn ai-close-btn" aria-label="Fermer les réglages IA">&times;</button>
+            <h2 id="aiModalTitle"><i class="fa-solid fa-wand-magic-sparkles accent-icon"></i> Intelligence Artificielle Google Gemini</h2>
             <p class="modal-desc">Pour déchiffrer avec une précision chirurgicale les recettes manuscrites de famille et importer des liens web, l'application utilise les modèles <strong>Google Gemini 3.8 &amp; 3.5 Flash</strong>.</p>
 
             <!-- État de la sécurité serveur Supabase Edge Function -->
@@ -656,28 +660,28 @@ PRÉPARATION :
                         <label for="geminiApiKeyInput"><strong>Collez votre clé API Gemini ci-dessous :</strong></label>
                         <div class="input-with-actions" style="display: flex; gap: 0.5rem; margin-top: 0.4rem;">
                             <input type="password" id="geminiApiKeyInput" placeholder="AIzaSy..." style="flex: 1; font-family: monospace; font-size: 0.9rem;">
-                            <button type="button" id="toggleApiKeyVisibility" class="btn icon-btn" title="Afficher/Masquer la clé">
+                            <button type="button" id="toggleApiKeyVisibility" class="btn icon-btn" title="Afficher/Masquer la clé" aria-label="Afficher ou masquer la clé API">
                                 <i class="fa-solid fa-eye"></i>
                             </button>
                         </div>
-                        <small style="color: var(--text-muted); display: block; margin-top: 0.4rem;">
-                            <i class="fa-solid fa-shield-halved"></i> 100% privé : votre clé reste strictement stockée dans votre navigateur sur cet appareil.
+                        <small class="ai-privacy-note">
+                            <i class="fa-solid fa-shield-halved"></i> En <strong>mode serveur sécurisé</strong> (Supabase Edge Function), la clé reste protégée côté serveur. Sans fonction serveur active, la clé saisie ici est enregistrée dans ce navigateur (et synchronisée via le carnet uniquement pour le repli multi-appareils).
                         </small>
                     </div>
                 </div>
             </div>
 
             <!-- État / Test de la clé -->
-            <div id="aiTestResult" class="ai-test-result hidden"></div>
+            <div id="aiTestResult" class="ai-test-result hidden" role="status" aria-live="polite"></div>
 
-            <div class="ai-modal-actions" style="display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 1.5rem; flex-wrap: wrap;">
-                <button type="button" id="purgeLegacyCloudKeyBtn" class="btn ghost-btn hidden" style="color: #fde68a; border-color: rgba(245,158,11,0.4);" title="Supprimer l'ancienne clé enregistrée dans la table recipes">
+            <div class="ai-modal-actions">
+                <button type="button" id="purgeLegacyCloudKeyBtn" class="btn ghost-btn btn-warning-ghost hidden" title="Supprimer l'ancienne clé enregistrée dans la table recipes">
                     <i class="fa-solid fa-broom"></i> Nettoyer l'ancienne clé cloud
                 </button>
                 <button type="button" id="testAiKeyBtn" class="btn ghost-btn">
                     <i class="fa-solid fa-vial-circle-check"></i> Tester la clé
                 </button>
-                <button type="button" id="deleteAiKeyBtn" class="btn ghost-btn hidden" style="color: #f43f5e; border-color: rgba(244,63,94,0.3);">
+                <button type="button" id="deleteAiKeyBtn" class="btn ghost-btn btn-danger-ghost hidden">
                     <i class="fa-solid fa-trash"></i> Retirer la clé
                 </button>
                 <button type="button" id="saveAiKeyBtn" class="btn primary-btn">
@@ -692,9 +696,9 @@ PRÉPARATION :
     <!-- ============================================== -->
     <div id="groceryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="groceryModalTitle">
         <div class="modal-content glass-panel grocery-modal-content">
-            <span class="close-btn grocery-close-btn">&times;</span>
+            <button type="button" class="close-btn grocery-close-btn" aria-label="Fermer la liste de courses">&times;</button>
             <div class="grocery-header-bar">
-                <h2 id="groceryModalTitle"><i class="fa-solid fa-cart-shopping" style="color: #fda4af;"></i> Ma Liste de Courses</h2>
+                <h2 id="groceryModalTitle"><i class="fa-solid fa-cart-shopping accent-icon"></i> Ma Liste de Courses</h2>
                 <div class="grocery-actions-top">
                     <button type="button" id="shareGroceryBtn" class="btn ghost-btn mini-btn" title="Partager la liste via WhatsApp, SMS...">
                         <i class="fa-solid fa-share-nodes"></i> Partager
@@ -702,7 +706,7 @@ PRÉPARATION :
                     <button type="button" id="clearCheckedGroceryBtn" class="btn ghost-btn mini-btn" title="Supprimer les articles cochés">
                         <i class="fa-solid fa-broom"></i> Nettoyer
                     </button>
-                    <button type="button" id="clearAllGroceryBtn" class="btn ghost-btn mini-btn" title="Vider toute la liste" style="color: #f43f5e;">
+                    <button type="button" id="clearAllGroceryBtn" class="btn ghost-btn btn-danger-ghost mini-btn" title="Vider toute la liste">
                         <i class="fa-solid fa-trash"></i> Vider
                     </button>
                 </div>
@@ -710,7 +714,7 @@ PRÉPARATION :
 
             <!-- Formulaire ajout rapide article -->
             <form id="quickAddGroceryForm" class="quick-grocery-form">
-                <input type="text" id="quickGroceryInput" placeholder="Ajouter un article (ex: 1 kg de carottes, beurre, café)..." required>
+                <input type="text" id="quickGroceryInput" aria-label="Ajouter un article à la liste de courses" placeholder="Ajouter un article (ex: 1 kg de carottes, beurre, café)..." required>
                 <button type="submit" class="btn primary-btn mini-btn">
                     <i class="fa-solid fa-plus"></i> Ajouter
                 </button>
@@ -731,7 +735,7 @@ PRÉPARATION :
     <!-- ============================================== -->
     <!-- MODAL 7 : MODE CUISINE PLEIN ÉCRAN (CUISTOT)   -->
     <!-- ============================================== -->
-    <div id="cookModeOverlay" class="cook-mode-overlay hidden" role="dialog" aria-modal="true">
+    <div id="cookModeOverlay" class="cook-mode-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cookRecipeTitle">
         <div class="cook-mode-container">
             <!-- Top Bar -->
             <div class="cook-top-bar">
@@ -784,7 +788,7 @@ PRÉPARATION :
                 </aside>
 
                 <!-- Zone pas-à-pas grande taille -->
-                <main class="cook-steps-pane">
+                <section class="cook-steps-pane" aria-label="Étapes de préparation">
                     <div class="cook-step-tracker">
                         <span id="cookStepIndexDisplay">Étape 1 sur 4</span>
                         <div class="cook-progress-bar-bg">
@@ -804,7 +808,7 @@ PRÉPARATION :
                             Suivant <i class="fa-solid fa-arrow-right"></i>
                         </button>
                     </div>
-                </main>
+                </section>
             </div>
         </div>
     </div>
@@ -814,7 +818,7 @@ PRÉPARATION :
     <!-- ============================================== -->
     <div id="suggestionsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="suggestionsModalTitle">
         <div class="modal-content glass-panel suggestions-modal-content">
-            <span class="close-btn suggestions-close-btn">&times;</span>
+            <button type="button" class="close-btn suggestions-close-btn" aria-label="Fermer les suggestions">&times;</button>
             <h2 id="suggestionsModalTitle"><i class="fa-solid fa-wand-magic-sparkles"></i> Idées de Recettes pour Anne</h2>
             <p class="modal-desc">L'IA analyse les types de recettes et saveurs déjà présents dans votre carnet pour vous proposer de nouvelles idées sur mesure, prêtes à ajouter en 1 clic.</p>
 
@@ -826,7 +830,7 @@ PRÉPARATION :
             <!-- Puce recette d'ancrage (quand ouvert depuis "Dans le même esprit") -->
             <div id="suggestionsAnchorChip" class="suggestions-anchor-chip hidden">
                 <span><i class="fa-solid fa-link"></i> Inspiré de : <strong id="suggestionsAnchorTitle"></strong></span>
-                <button type="button" id="clearSuggestionsAnchorBtn" class="icon-control-btn" title="Revenir à tout le carnet">&times;</button>
+                <button type="button" id="clearSuggestionsAnchorBtn" class="icon-control-btn" title="Revenir à tout le carnet" aria-label="Revenir à tout le carnet">&times;</button>
             </div>
 
             <!-- Filtre type + envie du moment -->
@@ -840,7 +844,7 @@ PRÉPARATION :
                 </div>
 
                 <div class="suggestions-craving-row">
-                    <input type="text" id="suggestionsCravingInput" placeholder="Envie particulière ? (optionnel : rapide, pommes, sans four, dimanche...)">
+                    <input type="text" id="suggestionsCravingInput" aria-label="Envie particulière optionnelle" placeholder="Envie particulière ? (optionnel : rapide, pommes, sans four, dimanche...)">
                     <button type="button" id="generateSuggestionsBtn" class="btn primary-btn">
                         <i class="fa-solid fa-wand-magic-sparkles"></i> <span>Proposer 4 idées</span>
                     </button>
@@ -848,7 +852,7 @@ PRÉPARATION :
             </div>
 
             <!-- Chargement & Erreur -->
-            <div id="suggestionsLoadingBox" class="ocr-progress-container hidden">
+            <div id="suggestionsLoadingBox" class="ocr-progress-container hidden" role="status" aria-live="polite">
                 <div class="ocr-status-text">
                     <i class="fa-solid fa-spinner fa-spin"></i>
                     <span id="suggestionsLoadingText">Analyse de vos recettes et création d'idées sur mesure...</span>
@@ -869,14 +873,12 @@ PRÉPARATION :
     </button>
 
     <!-- Toast Notifications -->
-    <div id="toastContainer" class="toast-container"></div>
+    <div id="toastContainer" class="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- Scripts -->
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <!-- Tesseract.js CDN (Fallback client-side OCR for French recipes) -->
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <!-- Main Application Logic -->
-    <script src="app.js?v=19"></script>
+    <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
+    <script src="app.js?v=20"></script>
 </body>
 </html>

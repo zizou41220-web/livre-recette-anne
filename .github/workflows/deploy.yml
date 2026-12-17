@@ -25,13 +25,54 @@ jobs:
       - name: Extraire le code
         uses: actions/checkout@v4
 
+      - name: Vérification syntaxique JS et cohérence des versions PWA
+        run: |
+          node --check app.js
+          node --check sw.js
+          node -e '
+            const fs = require("fs");
+            const sw = fs.readFileSync("sw.js", "utf8");
+            const app = fs.readFileSync("app.js", "utf8");
+            const html = fs.readFileSync("index.html", "utf8");
+
+            const checks = [
+              ["sw.js CACHE_NAME", sw.match(/recettes-anne-v(\d+)/)],
+              ["sw.js style.css", sw.match(/style\.css\?v=(\d+)/)],
+              ["sw.js app.js", sw.match(/app\.js\?v=(\d+)/)],
+              ["app.js sw.js", app.match(/sw\.js\?v=(\d+)/)],
+              ["index.html style.css", html.match(/style\.css\?v=(\d+)/)],
+              ["index.html app.js", html.match(/app\.js\?v=(\d+)/)],
+              ["index.html badge Pro", html.match(/v(\d+) Pro/)]
+            ];
+
+            const missing = checks.filter(([, m]) => !m).map(([name]) => name);
+            if (missing.length > 0) {
+              console.error("Marqueurs de version manquants :", missing.join(", "));
+              process.exit(1);
+            }
+
+            const versions = new Set(checks.map(([, m]) => m[1]));
+            if (versions.size !== 1) {
+              console.error("Versions PWA incohérentes :", checks.map(([n, m]) => `${n}=v${m[1]}`).join(", "));
+              process.exit(1);
+            }
+
+            console.log(`Vérification OK : toutes les références sont en v${[...versions][0]}.`);
+          '
+
+      - name: Assembler le dossier public _site
+        run: |
+          mkdir -p _site
+          cp index.html style.css app.js sw.js manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png _site/
+          touch _site/.nojekyll
+
       - name: Configurer GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Téléverser les fichiers du site
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '.'
+          path: '_site'
 
       - name: Déployer sur GitHub Pages
         id: deployment
