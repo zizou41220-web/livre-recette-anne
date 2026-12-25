@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=24">
+    <link rel="stylesheet" href="style.css?v=25">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -129,11 +129,37 @@
             <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v24 Pro
+                    <i class="fa-solid fa-code-branch"></i> v25 Pro
                 </span>
                 <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
                 </span>
+            </div>
+        </div>
+
+        <!-- Barre d'affichage et de tri des recettes -->
+        <div class="view-sort-bar" id="viewSortBar" aria-label="Affichage et tri des recettes">
+            <div class="view-mode-group" role="group" aria-label="Mode d'affichage">
+                <button type="button" id="viewModeMagazineBtn" class="view-mode-btn active" data-view-mode="magazine" aria-pressed="true" title="Vue Magazine">
+                    <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
+                    <span>Magazine</span>
+                </button>
+                <button type="button" id="viewModeGalleryBtn" class="view-mode-btn" data-view-mode="gallery" aria-pressed="false" title="Vue Galerie photo">
+                    <i class="fa-solid fa-images" aria-hidden="true"></i>
+                    <span>Galerie</span>
+                </button>
+                <button type="button" id="viewModeIndexBtn" class="view-mode-btn" data-view-mode="index" aria-pressed="false" title="Vue Index compact">
+                    <i class="fa-solid fa-list" aria-hidden="true"></i>
+                    <span>Index</span>
+                </button>
+            </div>
+            <div class="sort-select-wrap">
+                <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
+                <select id="recipeSortSelect" class="sort-select" aria-label="Trier les recettes">
+                    <option value="recent">Plus récentes</option>
+                    <option value="alpha">Ordre A → Z</option>
+                    <option value="fav">Favoris d'abord</option>
+                </select>
             </div>
         </div>
 
@@ -369,6 +395,9 @@
                         <i class="fa-solid fa-cart-plus"></i>
                         <span>+ Courses</span>
                     </button>
+                    <button type="button" id="viewShareBtn" class="btn btn-outline mini-btn" title="Partager cette recette">
+                        <i class="fa-solid fa-share-nodes"></i> Partager
+                    </button>
                     <button type="button" id="viewFavBtn" class="btn icon-btn" title="Ajouter/Retirer des favoris" aria-label="Ajouter ou retirer des favoris">
                         <i class="fa-regular fa-heart"></i>
                     </button>
@@ -400,6 +429,22 @@
             <!-- Content Area (Image / Scan / Texte / URL) -->
             <div id="viewModalContentArea" class="view-content-area">
                 <!-- Injected via JS -->
+            </div>
+
+            <!-- Barre d'actions collante mobile -->
+            <div id="viewMobileStickyBar" class="view-mobile-sticky-bar" aria-label="Actions rapides de la recette">
+                <button type="button" id="viewMobCookBtn" class="btn primary-btn view-mob-action-btn">
+                    <i class="fa-solid fa-fire-burner" aria-hidden="true"></i>
+                    <span>Cuisiner</span>
+                </button>
+                <button type="button" id="viewMobGroceryBtn" class="btn ghost-btn view-mob-action-btn">
+                    <i class="fa-solid fa-cart-plus" aria-hidden="true"></i>
+                    <span>+ Courses</span>
+                </button>
+                <button type="button" id="viewMobShareBtn" class="btn btn-outline view-mob-action-btn">
+                    <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
+                    <span>Partager</span>
+                </button>
             </div>
         </div>
     </div>
@@ -753,6 +798,27 @@ PRÉPARATION :
                 </div>
             </div>
 
+            <!-- Barre d'affichage et progression de la liste de courses -->
+            <div id="groceryToolbar" class="grocery-toolbar">
+                <div class="grocery-view-toggle" role="group" aria-label="Organisation de la liste">
+                    <button type="button" id="groceryViewAllBtn" class="grocery-view-btn active" data-grocery-view="all" aria-pressed="true">
+                        <i class="fa-solid fa-list" aria-hidden="true"></i> Tous
+                    </button>
+                    <button type="button" id="groceryViewByRecipeBtn" class="grocery-view-btn" data-grocery-view="by-recipe" aria-pressed="false">
+                        <i class="fa-solid fa-book-open" aria-hidden="true"></i> Par recette
+                    </button>
+                </div>
+                <div id="groceryProgressBox" class="grocery-progress-box hidden" aria-live="polite">
+                    <div class="grocery-progress-meta">
+                        <span id="groceryProgressLabel">0 / 0 dans le panier</span>
+                        <span id="groceryProgressPct">0 %</span>
+                    </div>
+                    <div class="grocery-progress-track">
+                        <div id="groceryProgressBarFill" class="grocery-progress-fill" style="width: 0%;"></div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Formulaire ajout rapide article -->
             <form id="quickAddGroceryForm" class="quick-grocery-form">
                 <input type="text" id="quickGroceryInput" aria-label="Ajouter un article à la liste de courses" placeholder="Ajouter un article (ex: 1 kg de carottes, beurre, café)..." required>
@@ -770,13 +836,21 @@ PRÉPARATION :
             <ul id="groceryListItems" class="grocery-list-items">
                 <!-- Injected via app.js -->
             </ul>
+
+            <details id="groceryBasketSection" class="grocery-basket-section hidden">
+                <summary id="groceryBasketSummary" class="grocery-basket-summary">
+                    <span><i class="fa-solid fa-basket-shopping"></i> Dans le panier (<span id="groceryBasketCount">0</span>)</span>
+                    <i class="fa-solid fa-chevron-down basket-chevron" aria-hidden="true"></i>
+                </summary>
+                <ul id="groceryCheckedItems" class="grocery-list-items grocery-checked-list"></ul>
+            </details>
         </div>
     </div>
 
     <!-- ============================================== -->
     <!-- MODAL 7 : MODE CUISINE PLEIN ÉCRAN (CUISTOT)   -->
     <!-- ============================================== -->
-    <div id="cookModeOverlay" class="cook-mode-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="cookRecipeTitle">
+    <div id="cookModeOverlay" class="cook-mode-overlay hidden mob-tab-step" role="dialog" aria-modal="true" aria-labelledby="cookRecipeTitle">
         <div class="cook-mode-container">
             <!-- Top Bar -->
             <div class="cook-top-bar">
@@ -788,8 +862,12 @@ PRÉPARATION :
                     <h2 id="cookRecipeTitle">Titre de la recette</h2>
                 </div>
                 <div class="cook-top-actions">
+                    <div class="cook-font-controls" role="group" aria-label="Taille du texte des étapes">
+                        <button type="button" id="cookFontDecBtn" class="cook-font-btn" title="Réduire la taille du texte" aria-label="Réduire la taille du texte">A-</button>
+                        <button type="button" id="cookFontIncBtn" class="cook-font-btn" title="Agrandir la taille du texte" aria-label="Agrandir la taille du texte">A+</button>
+                    </div>
                     <button type="button" id="cookTimerToggleBtn" class="btn ghost-btn mini-btn" title="Afficher/Masquer le minuteur">
-                        <i class="fa-solid fa-stopwatch"></i> Minuteur
+                        <i class="fa-solid fa-stopwatch"></i> <span class="hide-mobile">Minuteur</span>
                     </button>
                     <button type="button" id="exitCookModeBtn" class="btn ghost-btn mini-btn" title="Quitter le Mode Cuisine">
                         <i class="fa-solid fa-xmark"></i> Quitter
@@ -800,7 +878,13 @@ PRÉPARATION :
             <!-- Minuteur Cuisine flottant/rétractable -->
             <div id="cookTimerWidget" class="cook-timer-widget hidden">
                 <div class="timer-display-group">
-                    <span id="cookTimerDisplay" class="timer-digits">05:00</span>
+                    <div class="cook-timer-ring-wrap">
+                        <svg class="cook-timer-svg" viewBox="0 0 80 80" width="80" height="80" aria-hidden="true">
+                            <circle class="cook-timer-track" cx="40" cy="40" r="34"></circle>
+                            <circle id="cookTimerRing" class="cook-timer-progress" cx="40" cy="40" r="34" stroke-dasharray="213.63" stroke-dashoffset="0"></circle>
+                        </svg>
+                        <div class="timer-display timer-digits" id="cookTimerDisplay">00:00</div>
+                    </div>
                     <div class="timer-quick-presets">
                         <button type="button" class="timer-preset-btn" data-minutes="1">+1m</button>
                         <button type="button" class="timer-preset-btn" data-minutes="3">+3m</button>
@@ -812,6 +896,18 @@ PRÉPARATION :
                     <button type="button" id="cookTimerStartBtn" class="btn primary-btn mini-btn"><i class="fa-solid fa-play"></i> Démarrer</button>
                     <button type="button" id="cookTimerResetBtn" class="btn ghost-btn mini-btn"><i class="fa-solid fa-rotate-left"></i> Réinit.</button>
                 </div>
+            </div>
+
+            <!-- Onglets mobiles segmentés (<= 860px) -->
+            <div id="cookMobileTabs" class="cook-mobile-tabs" role="tablist" aria-label="Sections du mode cuisine">
+                <button type="button" id="cookTabIngBtn" class="cook-mobile-tab" data-cook-tab="ingredients" role="tab" aria-selected="false">
+                    <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+                    <span id="cookTabIngLabel">Ingrédients</span>
+                </button>
+                <button type="button" id="cookTabStepBtn" class="cook-mobile-tab active" data-cook-tab="steps" role="tab" aria-selected="true">
+                    <i class="fa-solid fa-shoe-prints" aria-hidden="true"></i>
+                    <span id="cookTabStepLabel">Étape 1/1</span>
+                </button>
             </div>
 
             <!-- Corps principal Mode Cuisine : Ingrédients à gauche, Étape pas-à-pas à droite -->
@@ -839,6 +935,10 @@ PRÉPARATION :
 
                     <div class="cook-step-content-box">
                         <p id="cookStepText" class="cook-step-text">Préchauffer le four...</p>
+                        <button type="button" id="cookDetectedTimerBtn" class="cook-detected-timer-btn hidden">
+                            <i class="fa-solid fa-stopwatch"></i>
+                            <span id="cookDetectedTimerLabel">Lancer 15 min</span>
+                        </button>
                     </div>
 
                     <div class="cook-step-nav-bar">
@@ -852,6 +952,25 @@ PRÉPARATION :
                 </section>
             </div>
         </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- LIGHTBOX PHOTO / SCAN PLEIN ÉCRAN              -->
+    <!-- ============================================== -->
+    <div id="photoLightboxModal" class="photo-lightbox hidden" role="dialog" aria-modal="true" aria-label="Agrandissement de la photo">
+        <button type="button" id="lightboxCloseBtn" class="lightbox-btn lightbox-close-btn" title="Fermer l'image" aria-label="Fermer l'image">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+        <button type="button" id="lightboxPrevBtn" class="lightbox-btn lightbox-nav-btn lightbox-prev-btn hidden" title="Photo précédente" aria-label="Photo précédente">
+            <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+        </button>
+        <div class="lightbox-stage">
+            <img id="lightboxImg" src="" alt="Photo de la recette agrandie">
+            <p id="lightboxCaption" class="lightbox-caption hidden"></p>
+        </div>
+        <button type="button" id="lightboxNextBtn" class="lightbox-btn lightbox-nav-btn lightbox-next-btn hidden" title="Photo suivante" aria-label="Photo suivante">
+            <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+        </button>
     </div>
 
     <!-- ============================================== -->
@@ -920,6 +1039,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=24"></script>
+    <script src="app.js?v=25"></script>
 </body>
 </html>
