@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=20">
+    <link rel="stylesheet" href="style.css?v=21">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -129,7 +129,7 @@
             <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v20 Pro
+                    <i class="fa-solid fa-code-branch"></i> v21 Pro
                 </span>
                 <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -513,15 +513,15 @@ PRÉPARATION :
                         <span class="url-portions-label"><i class="fa-solid fa-users accent-icon"></i> Nombre de personnes souhaité :</span>
                         <div class="url-portions-controls">
                             <button type="button" id="importPortionMinusBtn" class="btn icon-btn mini-btn" title="Moins de personnes" aria-label="Diminuer le nombre de personnes">-</button>
-                            <span id="importPortionsDisplay" class="url-portions-val">4 pers.</span>
+                            <span id="importPortionsDisplay" class="url-portions-val">D'origine</span>
                             <button type="button" id="importPortionPlusBtn" class="btn icon-btn mini-btn" title="Plus de personnes" aria-label="Augmenter le nombre de personnes">+</button>
-                            <input type="hidden" id="importPortionsInput" value="4">
+                            <input type="hidden" id="importPortionsInput" value="0">
                         </div>
                     </div>
 
                     <div id="urlImportStatus" class="url-import-status hidden" role="status" aria-live="polite"></div>
                     <small class="url-import-hint">
-                        <i class="fa-solid fa-wand-magic-sparkles accent-icon"></i> <strong>Magique :</strong> Cliquez sur « Importer » pour remplir automatiquement tous les ingrédients ajustés par personne, les étapes et la photo du plat !
+                        <i class="fa-solid fa-wand-magic-sparkles accent-icon"></i> <strong>Fidèle :</strong> Par défaut, les quantités exactes de la recette d'origine sont conservées. Utilisez <strong>+</strong> / <strong>-</strong> uniquement si vous souhaitez adapter le nombre de personnes.
                     </small>
                 </div>
 
@@ -879,6 +879,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=20"></script>
+    <script src="app.js?v=21"></script>
 </body>
 </html>

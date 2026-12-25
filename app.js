@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=20', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=21', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -414,11 +414,10 @@ function classifyAppError(err, context = 'general') {
             code: 'SITE_BLOCKED',
             title: 'Site web protégé ou inaccessible',
             message: context === 'url-import'
-                ? 'Ce site bloque la lecture directe. Configurez l’IA Gemini (ou la fonction Supabase) pour reconstruire la recette depuis le lien.'
+                ? 'Ce site bloque la lecture automatique de la page. Pour garder la recette exacte (sans que l’IA n’invente), faites une capture d’écran puis cliquez sur « Coller une image », ou copiez-collez le texte directement.'
                 : 'Impossible d’accéder à la page demandée.',
             retryable: true,
-            actionType: !edgeProxyState.hasServerKey && !getGeminiApiKey() ? 'open-ai-settings' : null,
-            actionLabel: 'Configurer l’IA'
+            actionType: null
         };
     }
 
@@ -427,10 +426,15 @@ function classifyAppError(err, context = 'general') {
         (context === 'url-import' && status === 404 && code !== 'MODEL_UNAVAILABLE') ||
         /Impossible de trouver une recette|NO_RECIPE_FOUND/i.test(rawMsg)
     ) {
+        const isOcr = context === 'scanner-ocr';
         return {
             code: 'NO_RECIPE_FOUND',
-            title: status === 404 ? 'Page web introuvable (404)' : 'Aucune recette détectée sur cette page',
-            message: 'Vérifiez que le lien est exact et mène bien vers une fiche recette complète.',
+            title: isOcr
+                ? 'Aucun texte de recette lisible'
+                : (status === 404 ? 'Page web introuvable (404)' : 'Aucune recette exploitable trouvée'),
+            message: isOcr
+                ? 'Aucun texte de recette lisible n’a été détecté sur cette image. Reprenez la photo bien nette, droite et éclairée.'
+                : 'La page récupérée ne contient pas de texte de recette exploitable (cookie, blocage ou page d’accueil). Essayez par capture d’écran + « Coller une image ».',
             retryable: true
         };
     }
@@ -2160,7 +2164,14 @@ async function testGeminiApiKey(apiKey) {
 async function callGeminiVision(apiKey, imagesBase64) {
     if (edgeProxyState.hasServerKey) {
         const data = await callEdgeProxy({ action: 'gemini-vision', imagesBase64 }, 35000);
-        if (data && data.recipe) return data.recipe;
+        if (data && data.recipe) {
+            if (data.recipe.found === false) {
+                const err = new Error(data.recipe.reason || "Aucun texte de recette lisible sur cette image.");
+                err.code = 'NO_RECIPE_FOUND';
+                throw err;
+            }
+            return data.recipe;
+        }
     }
 
     if (!apiKey) {
@@ -2172,27 +2183,27 @@ async function callGeminiVision(apiKey, imagesBase64) {
 
     const parts = [
         {
-            text: `Tu es un chef cuisinier expert en déchiffrage et retranscription de recettes en français (recettes manuscrites de famille, carnets de cuisine anciens, pages de livres ou magazines, fiches imprimées ET captures d'écran de smartphone, Instagram, Facebook ou sites culinaires).
-Analyse attentivement cette image (ou ces pages d'une même recette).
-Déchiffre fidèlement l'écriture manuscrite humaine (même cursive, inclinée, pattes de mouche ou abréviations culinaires) comme le texte imprimé ou affiché à l'écran (ignore les éléments d'interface inutiles sur une capture d'écran : heure, batterie, boutons, commentaires).
-Si un mot ou une quantité est difficile à lire, déduis-le logiquement d'après le contexte culinaire (ex: farine, sucre, cuillères à soupe, pincée, grammes, etc.).
-Déduis ou extrait le nombre de personnes (servings, ex: 4).
-Corrige les coquilles évidentes de retranscription pour que la recette soit immédiatement exploitable en cuisine.
+            text: `Tu es un outil de transcription OCR LITTÉRALE ultra-fidèle de recettes en français (recettes manuscrites, carnets de famille, livres, magazines, fiches imprimées et captures d'écran).
+RÈGLES ABSOLUES (FIDÉLITÉ 100 %) :
+1. Recopie EXACTEMENT mot pour mot ce qui est écrit sur l'image (ou les pages), dans le même ordre : titre exact, ingrédients avec leurs quantités et unités exactes, étapes exactes.
+2. INTERDICTION ABSOLUE d'inventer, d'ajouter, de supprimer, de compléter ou de reformuler un ingrédient, une quantité, une étape, une température, un temps de cuisson ou une astuce qui ne figurent pas explicitement sur l'image.
+3. Ignore uniquement les éléments d'interface inutiles sur une capture d'écran (heure, batterie, boutons, commentaires, publicités).
+4. Si un mot ou un chiffre est vraiment illisible, écris exactement "[illisible]" à sa place au lieu de deviner.
+5. Si le nombre de personnes n'est PAS écrit sur l'image, mets "servings": null (ne devine jamais 4).
+6. Si l'image ne contient pas de texte de recette lisible, réponds UNIQUEMENT : {"found": false, "reason": "Aucun texte de recette lisible sur cette image."}.
 
-Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun bloc de texte markdown ni balise extérieure, uniquement le JSON brut) avec la structure exacte suivante :
+Réponds STRICTEMENT en JSON valide (sans markdown ni texte autour) :
 {
-  "title": "Nom précis de la recette",
+  "found": true,
+  "title": "Titre exact lu sur l'image",
   "type": "entree" | "plat" | "dessert" | "boisson",
-  "servings": 4,
-  "keywords": ["mot-clé 1", "mot-clé 2"],
+  "servings": null,
+  "keywords": ["mot-clé tiré du texte"],
   "ingredients": [
-    "250 g de farine",
-    "3 œufs",
-    "1 sachet de levure chimique"
+    "Ingrédient exact tel qu'écrit"
   ],
   "instructions": [
-    "Préchauffer le four à 180°C.",
-    "Dans un saladier, fouetter les œufs avec le sucre..."
+    "Étape exacte telle qu'écrite"
   ]
 }`
         }
@@ -2225,7 +2236,7 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
                     body: JSON.stringify({
                         contents: [{ parts }],
                         generationConfig: {
-                            temperature: 0.2,
+                            temperature: 0,
                             response_mime_type: "application/json"
                         }
                     })
@@ -2254,10 +2265,15 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
 
                 const parsed = JSON.parse(cleanJsonStr);
                 promoteWorkingGeminiModel(model);
+                if (parsed && parsed.found === false) {
+                    const notFoundErr = new Error(parsed.reason || "Aucun texte de recette lisible sur cette image.");
+                    notFoundErr.code = 'NO_RECIPE_FOUND';
+                    throw notFoundErr;
+                }
                 return { ok: true, parsed };
             } catch (err) {
                 console.warn(`Échec Gemini Vision avec le modèle ${model}:`, err);
-                if (err && (err.status === 401 || err.status === 403 || err.status === 413 || err.status === 429)) {
+                if (err && (err.code === 'NO_RECIPE_FOUND' || err.status === 401 || err.status === 403 || err.status === 413 || err.status === 429)) {
                     throw err;
                 }
                 lastError = err;
@@ -2285,18 +2301,32 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
 /**
  * Extrait les données JSON-LD ou microdonnées Schema.org Recipe d'un document HTML
  */
+function collectJsonLdNodes(node, out = []) {
+    if (!node) return out;
+    if (Array.isArray(node)) {
+        for (const entry of node) collectJsonLdNodes(entry, out);
+        return out;
+    }
+    if (typeof node === 'object') {
+        out.push(node);
+        if (Array.isArray(node['@graph'])) {
+            collectJsonLdNodes(node['@graph'], out);
+        }
+    }
+    return out;
+}
+
 function extractSchemaRecipeFromHtml(html, pageUrl) {
     try {
         const parser = new DOMParser();
         const doc = parser.parseFromString(html, 'text/html');
 
-        // 1. Chercher dans les balises JSON-LD (<script type="application/ld+json">)
+        // 1. Chercher récursivement dans toutes les balises JSON-LD (<script type="application/ld+json">)
         const jsonLdScripts = doc.querySelectorAll('script[type="application/ld+json"]');
         for (const script of jsonLdScripts) {
             try {
-                let data = JSON.parse(script.textContent);
-                // Si c'est un tableau ou un graph
-                const items = Array.isArray(data) ? data : (data['@graph'] || [data]);
+                const data = JSON.parse(script.textContent);
+                const items = collectJsonLdNodes(data);
                 for (const item of items) {
                     const type = item['@type'];
                     const isRecipe = type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe'));
@@ -2582,9 +2612,16 @@ async function fetchHtmlWithCorsFallback(targetUrl) {
 /**
  * Appel Gemini textuel pour analyser une recette depuis son URL ou son texte extrait
  */
-async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", targetPortions = 4) {
+async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", targetPortions = 0) {
     // Nettoyer le HTML (hors scripts/styles/nav) et tronquer à 12 Ko avant envoi
     const cleanSnippet = extractReadableTextFromHtml(htmlSnippet, 12000);
+
+    // Refuser catégoriquement d'appeler Gemini sans contenu réel de la page (anti-hallucination)
+    if (!cleanSnippet || cleanSnippet.length < 180) {
+        const blockedErr = new Error("Contenu de la page insuffisant ou bloqué : impossible d'extraire la recette fidèlement.");
+        blockedErr.code = 'SITE_BLOCKED';
+        throw blockedErr;
+    }
 
     if (edgeProxyState.hasServerKey) {
         const data = await callEdgeProxy({
@@ -2593,7 +2630,14 @@ async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", t
             htmlSnippet: cleanSnippet,
             targetPortions
         }, 25000);
-        if (data && data.recipe) return data.recipe;
+        if (data && data.recipe) {
+            if (data.recipe.found === false) {
+                const err = new Error(data.recipe.reason || "Recette absente ou bloquée dans le contenu reçu.");
+                err.code = 'NO_RECIPE_FOUND';
+                throw err;
+            }
+            return data.recipe;
+        }
     }
 
     if (!apiKey) {
@@ -2603,32 +2647,36 @@ async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", t
         throw err;
     }
 
-    const promptText = `Tu es un chef cuisinier expert.
-Analyse cette page de recette de cuisine issue de : ${webUrl}
+    const portionsInstruction = targetPortions > 0
+        ? `Adapte proportionnellement les quantités des ingrédients pour exactement ${targetPortions} personne(s), et indique "servings": ${targetPortions}.`
+        : `Conserve STRICTEMENT les quantités et le nombre de personnes d'origine tels qu'écrits dans le texte ("servings": null si non précisé).`;
 
-Extrait du contenu :
+    const promptText = `Tu es un extracteur LITTÉRAL strict de recettes de cuisine en français.
+Source : ${webUrl}
+
+Texte réel extrait de la page :
 """
 ${cleanSnippet}
 """
 
-Extrais précisément la recette au format JSON.
-IMPORTANT : Calcule et adapte impérativement la quantité des ingrédients pour exactement ${targetPortions} personne(s).
-Si le contenu est incomplet mais que l'URL est explicite, utilise tes connaissances culinaires pour fournir une version fidèle, équilibrée et prête à cuisiner.
+RÈGLES ABSOLUES (FIDÉLITÉ 100 %) :
+1. Extrais UNIQUEMENT la recette réellement présente dans le texte ci-dessus, en recopiant fidèlement le titre exact, chaque ingrédient avec sa quantité/unité exacte et chaque étape exacte dans l'ordre.
+2. ${portionsInstruction}
+3. INTERDICTION ABSOLUE d'inventer, d'ajouter, de supprimer, de compléter ou d'utiliser ta mémoire/tes connaissances culinaires à partir de l'URL si un élément est manquant.
+4. Si le texte ne contient PAS une vraie recette exploitable (ex: page bloquée, bandeau cookies, page d'accueil, erreur), réponds UNIQUEMENT : {"found": false, "reason": "Recette absente ou bloquée dans le contenu reçu."}.
 
-Réponds STRICTEMENT avec un JSON valide :
+Réponds STRICTEMENT avec un JSON valide (sans markdown ni texte autour) :
 {
-  "title": "Nom précis de la recette",
+  "found": true,
+  "title": "Nom exact de la recette",
   "type": "entree" | "plat" | "dessert" | "boisson",
-  "servings": ${targetPortions},
-  "keywords": ["mot-clé 1", "mot-clé 2"],
+  "servings": ${targetPortions > 0 ? targetPortions : 'null'},
+  "keywords": ["mot-clé tiré du texte"],
   "ingredients": [
-    "250 g de farine",
-    "3 œufs",
-    "1/2 L de lait"
+    "Ingrédient exact tel qu'écrit"
   ],
   "instructions": [
-    "Dans un saladier, verser la farine...",
-    "Ajouter les œufs un à un..."
+    "Étape exacte telle qu'écrite"
   ],
   "imageUrl": "URL de l'image si repérée dans l'extrait, sinon null"
 }`;
@@ -2651,7 +2699,7 @@ Réponds STRICTEMENT avec un JSON valide :
                     body: JSON.stringify({
                         contents: [{ parts: [{ text: promptText }] }],
                         generationConfig: {
-                            temperature: 0.2,
+                            temperature: 0,
                             response_mime_type: "application/json"
                         }
                     })
@@ -2680,10 +2728,15 @@ Réponds STRICTEMENT avec un JSON valide :
 
                 const parsed = JSON.parse(cleanJsonStr);
                 promoteWorkingGeminiModel(model);
+                if (parsed && parsed.found === false) {
+                    const notFoundErr = new Error(parsed.reason || "Recette absente ou bloquée dans le contenu reçu.");
+                    notFoundErr.code = 'NO_RECIPE_FOUND';
+                    throw notFoundErr;
+                }
                 return { ok: true, parsed };
             } catch (err) {
                 console.warn(`Gemini web extraction échoué sur ${model}:`, err);
-                if (err && (err.status === 401 || err.status === 403 || err.status === 429)) {
+                if (err && (err.code === 'NO_RECIPE_FOUND' || err.status === 401 || err.status === 403 || err.status === 429)) {
                     throw err;
                 }
                 lastError = err;
@@ -2745,13 +2798,14 @@ async function importRecipeFromWebUrl(rawUrl) {
         }
 
         // 2. Extraire les métadonnées Schema.org Recipe si on a le HTML
-        const targetPortions = parseInt(document.getElementById('importPortionsInput')?.value || '4', 10) || 4;
+        const rawTargetPortions = parseInt(document.getElementById('importPortionsInput')?.value || '0', 10);
+        const targetPortions = Number.isFinite(rawTargetPortions) && rawTargetPortions > 0 ? rawTargetPortions : 0;
         if (fetchedHtml) {
             setUrlImportStatus('loading', "Extraction des ingrédients et étapes...");
             const schemaData = extractSchemaRecipeFromHtml(fetchedHtml, cleanUrl);
             if (schemaData && schemaData.ingredients.length > 0 && schemaData.instructions.length > 0) {
-                // Adapter automatiquement les quantités Schema.org au nombre de personnes souhaité
-                if (schemaData.servings && schemaData.servings > 0 && schemaData.servings !== targetPortions) {
+                // Adapter les quantités Schema.org uniquement si l'utilisateur a choisi un nombre de personnes différent
+                if (targetPortions > 0 && schemaData.servings && schemaData.servings > 0 && schemaData.servings !== targetPortions) {
                     schemaData.ingredients = schemaData.ingredients.map(ing =>
                         scaleIngredientAmount(ing, targetPortions, schemaData.servings)
                     );
@@ -2761,8 +2815,15 @@ async function importRecipeFromWebUrl(rawUrl) {
             }
         }
 
-        // 3. Repli intelligent via l'IA Gemini (Edge Function sécurisée ou clé locale)
+        // 3. Repli intelligent via l'IA Gemini UNIQUEMENT si la page a été réellement récupérée (zéro invention)
         if (!recipeResult) {
+            const readableText = fetchedHtml ? extractReadableTextFromHtml(fetchedHtml, 12000) : '';
+            if (!fetchedHtml || readableText.length < 180) {
+                const blockedErr = new Error("Accès direct au site restreint (protection anti-bot ou contenu bloqué).");
+                blockedErr.code = 'SITE_BLOCKED';
+                throw blockedErr;
+            }
+
             let apiKey = getGeminiApiKey();
             if (!edgeProxyState.hasServerKey && !apiKey) {
                 setUrlImportStatus('loading', "Vérification de la configuration IA...");
@@ -2774,12 +2835,15 @@ async function importRecipeFromWebUrl(rawUrl) {
             }
 
             if (edgeProxyState.hasServerKey || apiKey) {
-                setUrlImportStatus('loading', `Analyse intelligente IA (ajustée pour ${targetPortions} pers.)...`);
-                recipeResult = await callGeminiWebRecipeExtraction(apiKey, cleanUrl, fetchedHtml || "", targetPortions);
-            } else if (!fetchedHtml) {
-                const blockedErr = new Error("Accès direct au site restreint sans clé IA.");
-                blockedErr.code = 'SITE_BLOCKED';
-                throw blockedErr;
+                const loadingLabel = targetPortions > 0
+                    ? `Analyse fidèle de la page par l'IA (ajustée pour ${targetPortions} pers.)...`
+                    : "Analyse fidèle de la page par l'IA...";
+                setUrlImportStatus('loading', loadingLabel);
+                recipeResult = await callGeminiWebRecipeExtraction(apiKey, cleanUrl, fetchedHtml, targetPortions);
+            } else {
+                const notFoundErr = new Error("Impossible de trouver une recette structurée sur cette page.");
+                notFoundErr.code = 'NO_RECIPE_FOUND';
+                throw notFoundErr;
             }
         }
 
@@ -2822,10 +2886,10 @@ async function importRecipeFromWebUrl(rawUrl) {
         const allKw = [...new Set([...existingKw, ...importedKw])];
         document.getElementById('recipeKeywords').value = allKw.join(', ');
 
-        // Contenu (Ingrédients + Instructions) avec portions calibrées (ne pas inventer un nombre sur fallback DOM inconnu)
+        // Contenu (Ingrédients + Instructions) : conserver les portions exactes d'origine (ne jamais inventer)
         const finalPortions = (typeof recipeResult.servings === 'number' && recipeResult.servings > 0)
             ? recipeResult.servings
-            : (recipeResult.source === 'dom' ? null : targetPortions);
+            : (targetPortions > 0 && recipeResult.source !== 'dom' ? targetPortions : null);
         let formattedContent = "";
         if (Array.isArray(recipeResult.ingredients) && recipeResult.ingredients.length > 0) {
             const ingHeader = finalPortions ? `INGRÉDIENTS (pour ${finalPortions} personnes) :\n` : `INGRÉDIENTS :\n`;
@@ -2933,10 +2997,11 @@ async function ensureGeminiVisionReady() {
  * Formate proprement une recette structurée (ingrédients + étapes) en texte carnet
  */
 function formatStructuredRecipeText(parsed) {
-    const servings = parsed?.servings || 4;
+    const servings = (typeof parsed?.servings === 'number' && parsed.servings > 0) ? parsed.servings : null;
     let formattedContent = "";
     if (Array.isArray(parsed?.ingredients) && parsed.ingredients.length > 0) {
-        formattedContent += `INGRÉDIENTS (pour ${servings} personnes) :\n` + parsed.ingredients.map(ing => {
+        const ingHeader = servings ? `INGRÉDIENTS (pour ${servings} personnes) :\n` : `INGRÉDIENTS :\n`;
+        formattedContent += ingHeader + parsed.ingredients.map(ing => {
             const s = String(ing || '').trim();
             return s.startsWith('-') || s.startsWith('•') ? s : `- ${s}`;
         }).join('\n') + "\n\n";
@@ -3686,22 +3751,19 @@ function setupImportPortionsSelector() {
     const input = document.getElementById('importPortionsInput');
 
     if (minusBtn && plusBtn && display && input) {
+        const render = (val) => {
+            input.value = String(val);
+            display.textContent = val > 0 ? `${val} pers.` : "D'origine";
+        };
+
         minusBtn.addEventListener('click', () => {
-            let val = parseInt(input.value || '4', 10);
-            if (val > 1) {
-                val--;
-                input.value = val;
-                display.textContent = `${val} pers.`;
-            }
+            const val = parseInt(input.value || '0', 10) || 0;
+            if (val > 0) render(val - 1);
         });
 
         plusBtn.addEventListener('click', () => {
-            let val = parseInt(input.value || '4', 10);
-            if (val < 24) {
-                val++;
-                input.value = val;
-                display.textContent = `${val} pers.`;
-            }
+            const val = parseInt(input.value || '0', 10) || 0;
+            if (val < 24) render(val + 1);
         });
     }
 }
@@ -3992,6 +4054,10 @@ function resetRecipeForm() {
         formErr.innerHTML = '';
     }
     setUrlImportStatus('hidden');
+    const importPortionsInput = document.getElementById('importPortionsInput');
+    const importPortionsDisplay = document.getElementById('importPortionsDisplay');
+    if (importPortionsInput) importPortionsInput.value = '0';
+    if (importPortionsDisplay) importPortionsDisplay.textContent = "D'origine";
     renderFormImagePreviews();
     switchFormTab('text-tab');
 }

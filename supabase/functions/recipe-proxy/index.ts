@@ -359,7 +359,7 @@ async function fetchWithSafeRedirects(
       }
 
       // Libérer le flux de la réponse de redirection
-      await res.body?.cancel().catch(() => {});
+      await res.body?.cancel().catch(() => { });
 
       const location = res.headers.get("location");
       if (!location) {
@@ -449,10 +449,10 @@ async function readResponseBytesWithLimit(
             chunks.push(value.subarray(0, remaining));
             total += remaining;
           }
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => { });
           break;
         } else {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch(() => { });
           return { bytes: new Uint8Array(0), exceeded: true };
         }
       }
@@ -718,7 +718,7 @@ Deno.serve(async (req: Request) => {
     const res = fetched.response;
     try {
       if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
+        await res.body?.cancel().catch(() => { });
         return jsonResponse(
           {
             ok: false,
@@ -788,7 +788,7 @@ Deno.serve(async (req: Request) => {
     const res = fetched.response;
     try {
       if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
+        await res.body?.cancel().catch(() => { });
         return jsonResponse(
           { ok: false, status: res.status, code: "IMAGE_FETCH_FAILED", error: `HTTP ${res.status}` },
           502,
@@ -798,7 +798,7 @@ Deno.serve(async (req: Request) => {
 
       const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
       if (!ALLOWED_IMAGE_MIMES.has(contentType)) {
-        await res.body?.cancel().catch(() => {});
+        await res.body?.cancel().catch(() => { });
         return jsonResponse(
           { ok: false, status: 415, code: "NOT_AN_IMAGE", error: "Type d'image non supporté ou non autorisé." },
           415,
@@ -808,7 +808,7 @@ Deno.serve(async (req: Request) => {
 
       const declaredLen = Number(res.headers.get("content-length") || "0");
       if (Number.isFinite(declaredLen) && declaredLen > MAX_IMAGE_BYTES) {
-        await res.body?.cancel().catch(() => {});
+        await res.body?.cancel().catch(() => { });
         return jsonResponse(
           { ok: false, status: 413, code: "PAYLOAD_TOO_LARGE", error: "Image supérieure à 5 Mo." },
           413,
@@ -876,38 +876,58 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: true, model: result.model }, 200, corsHeaders);
   }
 
-  // 5. Extraction recette Web via Gemini (budget global 20s < client 25s)
+  // 5. Extraction recette Web via Gemini (budget global 20s < client 25s, mode fidèle strict)
   if (action === "gemini-web") {
     const webUrl = String(body.webUrl || "").slice(0, 1000);
-    const htmlSnippet = String(body.htmlSnippet || "").slice(0, 12000);
-    const targetPortions = Math.min(24, Math.max(1, Number(body.targetPortions) || 4));
+    const htmlSnippet = String(body.htmlSnippet || "").slice(0, 12000).trim();
+    const rawPortions = Number(body.targetPortions);
+    const targetPortions = Number.isFinite(rawPortions) && rawPortions > 0
+      ? Math.min(24, Math.max(1, Math.round(rawPortions)))
+      : 0;
 
-    const promptText = `Tu es un chef cuisinier expert.
-Analyse cette page de recette de cuisine issue de : ${webUrl}
+    if (htmlSnippet.length < 180) {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 422,
+          code: "NO_RECIPE_FOUND",
+          error: "Contenu de la page insuffisant ou bloqué : impossible d'extraire la recette fidèlement.",
+        },
+        422,
+        corsHeaders
+      );
+    }
 
-Extrait du contenu :
+    const portionsInstruction = targetPortions > 0
+      ? `Adapte proportionnellement les quantités des ingrédients pour exactement ${targetPortions} personne(s), et indique "servings": ${targetPortions}.`
+      : `Conserve STRICTEMENT les quantités et le nombre de personnes d'origine tels qu'écrits dans le texte ("servings": null si non précisé).`;
+
+    const promptText = `Tu es un extracteur LITTÉRAL strict de recettes de cuisine en français.
+Source : ${webUrl}
+
+Texte réel extrait de la page :
 """
 ${htmlSnippet}
 """
 
-Extrais précisément la recette au format JSON.
-IMPORTANT : Calcule et adapte impérativement la quantité des ingrédients pour exactement ${targetPortions} personne(s).
-Si le contenu est incomplet mais que l'URL est explicite, utilise tes connaissances culinaires pour fournir une version fidèle, équilibrée et prête à cuisiner.
+RÈGLES ABSOLUES (FIDÉLITÉ 100 %) :
+1. Extrais UNIQUEMENT la recette réellement présente dans le texte ci-dessus, en recopiant fidèlement le titre exact, chaque ingrédient avec sa quantité/unité exacte et chaque étape exacte dans l'ordre.
+2. ${portionsInstruction}
+3. INTERDICTION ABSOLUE d'inventer, d'ajouter, de supprimer, de compléter ou d'utiliser ta mémoire/tes connaissances culinaires à partir de l'URL si un élément est manquant.
+4. Si le texte ne contient PAS une vraie recette exploitable (ex: page bloquée, bandeau cookies, page d'accueil, erreur), réponds UNIQUEMENT : {"found": false, "reason": "Recette absente ou bloquée dans le contenu reçu."}.
 
-Réponds STRICTEMENT avec un JSON valide :
+Réponds STRICTEMENT avec un JSON valide (sans markdown ni texte autour) :
 {
-  "title": "Nom précis de la recette",
+  "found": true,
+  "title": "Nom exact de la recette",
   "type": "entree" | "plat" | "dessert" | "boisson",
-  "servings": ${targetPortions},
-  "keywords": ["mot-clé 1", "mot-clé 2"],
+  "servings": ${targetPortions > 0 ? targetPortions : "null"},
+  "keywords": ["mot-clé tiré du texte"],
   "ingredients": [
-    "250 g de farine",
-    "3 œufs",
-    "1/2 L de lait"
+    "Ingrédient exact tel qu'écrit"
   ],
   "instructions": [
-    "Dans un saladier, verser la farine...",
-    "Ajouter les œufs un à un..."
+    "Étape exacte telle qu'écrite"
   ],
   "imageUrl": "URL de l'image si repérée dans l'extrait, sinon null"
 }`;
@@ -917,7 +937,7 @@ Réponds STRICTEMENT avec un JSON valide :
       {
         contents: [{ parts: [{ text: promptText }] }],
         generationConfig: {
-          temperature: 0.2,
+          temperature: 0,
           response_mime_type: "application/json",
         },
       },
@@ -933,7 +953,19 @@ Réponds STRICTEMENT avec un JSON valide :
     }
 
     try {
-      const recipe = parseGeminiJson(result.text);
+      const recipe = parseGeminiJson(result.text) as Record<string, unknown>;
+      if (recipe && recipe.found === false) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 422,
+            code: "NO_RECIPE_FOUND",
+            error: String(recipe.reason || "Recette absente ou bloquée dans le contenu reçu."),
+          },
+          422,
+          corsHeaders
+        );
+      }
       return jsonResponse({ ok: true, recipe, model: result.model }, 200, corsHeaders);
     } catch {
       return jsonResponse(
@@ -990,27 +1022,27 @@ Réponds STRICTEMENT avec un JSON valide :
 
     const parts: Array<Record<string, unknown>> = [
       {
-        text: `Tu es un chef cuisinier expert en déchiffrage et retranscription de recettes en français (recettes manuscrites de famille, carnets de cuisine anciens, pages de livres ou magazines, fiches imprimées ET captures d'écran de smartphone, Instagram, Facebook ou sites culinaires).
-Analyse attentivement cette image (ou ces pages d'une même recette).
-Déchiffre fidèlement l'écriture manuscrite humaine (même cursive, inclinée, pattes de mouche ou abréviations culinaires) comme le texte imprimé ou affiché à l'écran (ignore les éléments d'interface inutiles sur une capture d'écran : heure, batterie, boutons, commentaires).
-Si un mot ou une quantité est difficile à lire, déduis-le logiquement d'après le contexte culinaire (ex: farine, sucre, cuillères à soupe, pincée, grammes, etc.).
-Déduis ou extrait le nombre de personnes (servings, ex: 4).
-Corrige les coquilles évidentes de retranscription pour que la recette soit immédiatement exploitable en cuisine.
+        text: `Tu es un outil de transcription OCR LITTÉRALE ultra-fidèle de recettes en français (recettes manuscrites, carnets de famille, livres, magazines, fiches imprimées et captures d'écran).
+RÈGLES ABSOLUES (FIDÉLITÉ 100 %) :
+1. Recopie EXACTEMENT mot pour mot ce qui est écrit sur l'image (ou les pages), dans le même ordre : titre exact, ingrédients avec leurs quantités et unités exactes, étapes exactes.
+2. INTERDICTION ABSOLUE d'inventer, d'ajouter, de supprimer, de compléter ou de reformuler un ingrédient, une quantité, une étape, une température, un temps de cuisson ou une astuce qui ne figurent pas explicitement sur l'image.
+3. Ignore uniquement les éléments d'interface inutiles sur une capture d'écran (heure, batterie, boutons, commentaires, publicités).
+4. Si un mot ou un chiffre est vraiment illisible, écris exactement "[illisible]" à sa place au lieu de deviner.
+5. Si le nombre de personnes n'est PAS écrit sur l'image, mets "servings": null (ne devine jamais 4).
+6. Si l'image ne contient pas de texte de recette lisible, réponds UNIQUEMENT : {"found": false, "reason": "Aucun texte de recette lisible sur cette image."}.
 
-Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun bloc de texte markdown ni balise extérieure, uniquement le JSON brut) avec la structure exacte suivante :
+Réponds STRICTEMENT en JSON valide (sans markdown ni texte autour) :
 {
-  "title": "Nom précis de la recette",
+  "found": true,
+  "title": "Titre exact lu sur l'image",
   "type": "entree" | "plat" | "dessert" | "boisson",
-  "servings": 4,
-  "keywords": ["mot-clé 1", "mot-clé 2"],
+  "servings": null,
+  "keywords": ["mot-clé tiré du texte"],
   "ingredients": [
-    "250 g de farine",
-    "3 œufs",
-    "1 sachet de levure chimique"
+    "Ingrédient exact tel qu'écrit"
   ],
   "instructions": [
-    "Préchauffer le four à 180°C.",
-    "Dans un saladier, fouetter les œufs avec le sucre..."
+    "Étape exacte telle qu'écrite"
   ]
 }`,
       },
@@ -1030,7 +1062,7 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
       {
         contents: [{ parts }],
         generationConfig: {
-          temperature: 0.2,
+          temperature: 0,
           response_mime_type: "application/json",
         },
       },
@@ -1046,7 +1078,19 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
     }
 
     try {
-      const recipe = parseGeminiJson(result.text);
+      const recipe = parseGeminiJson(result.text) as Record<string, unknown>;
+      if (recipe && recipe.found === false) {
+        return jsonResponse(
+          {
+            ok: false,
+            status: 422,
+            code: "NO_RECIPE_FOUND",
+            error: String(recipe.reason || "Aucun texte de recette lisible sur cette image."),
+          },
+          422,
+          corsHeaders
+        );
+      }
       return jsonResponse({ ok: true, recipe, model: result.model }, 200, corsHeaders);
     } catch {
       return jsonResponse(
@@ -1081,9 +1125,9 @@ Tu DOIS répondre STRICTEMENT sous la forme d'un objet JSON valide (sans aucun b
       : [];
     const sampleRecipes = Array.isArray(rawProfile.sampleRecipes)
       ? rawProfile.sampleRecipes.slice(0, 12).map((item) => {
-          const r = (item && typeof item === "object") ? (item as Record<string, unknown>) : {};
-          return `${String(r.title || "").slice(0, 80)} [${String(r.type || "plat")}]`;
-        })
+        const r = (item && typeof item === "object") ? (item as Record<string, unknown>) : {};
+        return `${String(r.title || "").slice(0, 80)} [${String(r.type || "plat")}]`;
+      })
       : [];
 
     const anchorObj = (rawProfile.anchorRecipe && typeof rawProfile.anchorRecipe === "object")
