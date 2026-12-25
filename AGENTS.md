@@ -95,13 +95,13 @@ livre-recette-anne/
 ### 4.2. Importation Web Automatique depuis URL
 * Permet de coller un lien (Marmiton, 750g, CuisineAZ, Recettes Cookeo, Chefclub, etc.).
 * **Stratégie en cascade :**
-  1. Proxy CORS rapide (timeout strict 3.5s).
-  2. Extraction des métadonnées sémantiques `Schema.org/Recipe` (JSON-LD) incluant le titre, les ingrédients, la préparation, la photo et le nombre de parts (`recipeYield`).
-  3. Si la page est protégée ou dynamique : analyse directe par l'IA `gemini-3.8-flash`.
+  1. Edge Function Supabase (`fetch-url`) ou proxys CORS parallélisés (timeout strict 3.5s).
+  2. Extraction récursive des métadonnées sémantiques `Schema.org/Recipe` (`collectJsonLdNodes` couvrant tableaux et `@graph` imbriqués) incluant le titre, les ingrédients, la préparation, la photo et le nombre de parts (`recipeYield`).
+  3. Analyse IA littérale **uniquement si du texte réel de la page (>= 180 caractères utiles) a été récupéré** (nettoyé via `extractReadableTextFromHtml()`). Si la page est bloquée ou vide, refuser d'appeler l'IA et inviter à faire une capture d'écran + collage ou un copier-coller manuel (jamais d'invention à partir de l'URL).
 * **Calcul des Portions par Personne :**
-  * L'onglet URL dispose d'un sélecteur interactif (`- [ 4 pers. ] +`).
-  * L'IA recalcule automatiquement les proportions pour le nombre de personnes demandé.
-  * Le texte final est formaté sous la forme `INGRÉDIENTS (pour X personnes) :`.
+  * L'onglet URL dispose d'un sélecteur interactif réglé par défaut sur **`- [ D'origine ] +`** (`value="0"`).
+  * Les quantités exactes de la recette d'origine sont conservées tant que l'utilisateur ne demande pas explicitement un autre nombre de personnes.
+  * Le texte final est formaté sous la forme `INGRÉDIENTS (pour X personnes) :` uniquement si le nombre de parts est connu, sinon `INGRÉDIENTS :` (ne jamais inventer `4 personnes`).
 
 ### 4.3. Mode Cuisine Plein Écran (Cook Mode)
 * Maintien de l'écran allumé sans mise en veille grâce à l'API `navigator.wakeLock.request('screen')`.
@@ -115,8 +115,9 @@ livre-recette-anne/
 * Partage natif via `navigator.share` (WhatsApp, SMS, e-mail) ou copie dans le presse-papier.
 
 ### 4.5. Calculateur Dynamique de Portions
-* Analyse à la volée des fractions et mesures (`1/2 litre`, `250 g`, `3 cuillères à soupe`).
-* Recalcul automatique des proportions pour 1 à 24 personnes.
+* Analyse à la volée des fractions (`\d+\/\d+` évaluées en priorité avant les nombres décimaux) et mesures (`1/2 litre`, `250 g`, `3 cuillères à soupe`).
+* Recalcul automatique des proportions pour 1 à 24 personnes en excluant les valeurs techniques non proportionnelles (`%`, `°C`/`°F`, `T45–T150`, `cm`/`mm`, `min`/`h`/`sec`).
+* Préservation de l'état des cases cochées lors de chaque changement de portions.
 
 ---
 
@@ -150,3 +151,14 @@ Ne jamais écraser ou altérer la structure de la table Supabase `recipes` sans 
 * Toujours passer les erreurs par `classifyAppError(err, context)` afin d'afficher un diagnostic précis en français (`OFFLINE`, `TIMEOUT`, `INVALID_KEY`, `QUOTA_EXCEEDED`, `MODEL_UNAVAILABLE`, `PAYLOAD_TOO_LARGE`, `SITE_BLOCKED`, `NO_RECIPE_FOUND`, `DB_ERROR`).
 * Afficher l'erreur via `renderInlineError()` (ou `setUrlImportStatus('error', ...)` dans l'onglet URL) avec un bouton **« Réessayer »** sur toute opération réessayable, et s'assurer que tout texte injecté passe par `escapeHtml()`.
 * Automatiser le versionnage via `.\bump-version.ps1` pour éviter tout oubli de cache PWA.
+
+### Règle 7 : Fidélité stricte des recettes (Zéro invention / hallucination IA)
+* Tous les prompts d'extraction (`gemini-web` et `gemini-vision`, aussi bien dans `app.js` que dans `supabase/functions/recipe-proxy/index.ts`) doivent impérativement rester à **`temperature: 0`** en mode transcription/extraction **littérale stricte** : recopier mot pour mot les ingrédients, quantités, unités et étapes dans l'ordre exact, sans rien inventer, ajouter, supprimer, compléter ni reformuler.
+* **Interdiction absolue** d'appeler l'IA pour « deviner » ou « reconstruire » une recette à partir d'une URL ou de sa mémoire lorsque la page est bloquée, protégée ou vide (`< 180` caractères utiles) : renvoyer `SITE_BLOCKED` / `NO_RECIPE_FOUND` et proposer la capture d'écran + collage d'image ou le copier-coller manuel du texte.
+* Sur une photo ou un scan : si un mot ou un chiffre est réellement illisible, écrire exactement `[illisible]` au lieu de deviner ; si aucune recette lisible n'est détectée, renvoyer `{"found": false}` ; si le nombre de personnes n'est pas indiqué, renvoyer `"servings": null` (ne jamais deviner `4`).
+* Seule la fonctionnalité dédiée **« Suggestions IA / Pour Anne »** (`gemini-suggest`) est autorisée à proposer des recettes nouvelles ou créatives.
+
+### Règle 8 : Justesse et transparence des calculs de portions
+* À l'import URL comme au scan photo, toujours préserver les quantités d'origine par défaut (`importPortionsInput = 0` → **`D'origine`**) : ne jamais forcer une conversion vers 4 personnes. N'appliquer une mise à l'échelle que si le nombre de parts d'origine est connu **et** que l'utilisateur choisit explicitement un autre nombre de personnes.
+* Dans `scaleIngredientAmount()`, toujours évaluer les fractions (`\d+\/\d+`) **avant** les nombres simples (`\d+(?:[.,]\d+)?`) afin que `1/2 × 2` donne `1` (et jamais `2/4`), et exclure systématiquement les valeurs techniques non proportionnelles : pourcentages (`%`), températures (`°C`/`°F`), types de farine (`T45`–`T150`), dimensions (`cm`/`mm`) et durées (`min`/`h`/`sec`).
+* Détecter `basePortions` uniquement dans l'en-tête ou la zone ingrédients (jamais dans les étapes de préparation, ex. « couper en 12 parts »), et préserver l'état des cases cochées lors de chaque changement de portions.
