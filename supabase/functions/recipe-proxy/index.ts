@@ -32,8 +32,9 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 Mo max pour une image
 const MAX_VISION_PAGES = 6;
 const MAX_VISION_TOTAL_BASE64_BYTES = 4 * 1024 * 1024; // 4 Mo cumulés
 
-// Cache mémoire dans l'isolate Deno pour éviter de répéter les 404 sur les modèles indisponibles
+// Cache mémoire dans l'isolate Deno pour éviter de répéter les 404 ou erreurs thinkingConfig
 let cachedWorkingModel: string | null = null;
+const modelsWithoutThinkingConfig = new Set<string>();
 
 function buildCorsHeaders(req: Request): { headers: Record<string, string>; originAllowed: boolean } {
   const origin = (req.headers.get("origin") || "").trim();
@@ -532,6 +533,17 @@ async function fetchAvailableFlashModelsServer(apiKey: string, timeoutMs = 4000)
   }
 }
 
+function extractGeminiText(data: unknown): string {
+  const parts = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: unknown; thought?: boolean }> } }> })
+    ?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((p) => !p?.thought && typeof p?.text === "string")
+    .map((p) => p.text as string)
+    .join("")
+    .trim();
+}
+
 async function callGeminiServer(
   apiKey: string,
   payload: Record<string, unknown>,
@@ -558,77 +570,113 @@ async function callGeminiServer(
         break;
       }
 
-      // Plafonner chaque modèle à 12s max (sauf si budget global <= 12s) pour garder du temps pour un modèle de repli rapide
-      const perModelMs = Math.min(remainingMs, Math.max(8000, Math.min(12000, totalTimeoutMs - 3000)));
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), perModelMs);
+      // Partager le budget global équitablement (jusqu'à 18s par modèle pour gemini-vision 36s,
+      // 9s pour gemini-test 18s, 13s pour gemini-web/suggest 26s) afin de garder du temps au repli rapide
+      const perModelCap = Math.min(18000, Math.max(8000, Math.floor(totalTimeoutMs / 2)));
+      const perModelMs = Math.min(remainingMs, perModelCap);
+      const modelStart = Date.now();
 
       // Désactiver le budget de réflexion interne sur les modèles 2.5 pour des réponses en ~1-2s (évite les 504)
-      const baseGenConfig = (payload.generationConfig && typeof payload.generationConfig === "object")
-        ? { ...(payload.generationConfig as Record<string, unknown>) }
-        : {};
-      if (model.startsWith("gemini-2.5-")) {
-        baseGenConfig.thinkingConfig = { thinkingBudget: 0 };
+      const useThinkingZero = model.startsWith("gemini-2.5-") && !modelsWithoutThinkingConfig.has(model);
+
+      const sendOnce = async (withThinkingZero: boolean): Promise<{ ok: true; text: string } | { ok: false; status: number; msg: string; aborted: boolean; networkError: boolean }> => {
+        const attemptRemaining = Math.min(deadline - Date.now(), Math.max(1000, perModelMs - (Date.now() - modelStart)));
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), attemptRemaining);
+
+        const baseGenConfig = (payload.generationConfig && typeof payload.generationConfig === "object")
+          ? { ...(payload.generationConfig as Record<string, unknown>) }
+          : {};
+        if (withThinkingZero) {
+          baseGenConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const modelPayload = Object.keys(baseGenConfig).length > 0
+          ? { ...payload, generationConfig: baseGenConfig }
+          : payload;
+
+        try {
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify(modelPayload),
+          });
+          clearTimeout(timer);
+
+          if (res.ok) {
+            const data = await res.json();
+            const text = extractGeminiText(data);
+            if (!text) {
+              return { ok: false, status: 502, msg: "Réponse vide de Google Gemini.", aborted: false, networkError: false };
+            }
+            return { ok: true, text };
+          }
+
+          const errData = await res.json().catch(() => ({}));
+          const msg = String(errData?.error?.message || `Erreur HTTP ${res.status}`);
+          return { ok: false, status: res.status, msg, aborted: false, networkError: false };
+        } catch (err) {
+          clearTimeout(timer);
+          const isAbort = err instanceof Error && err.name === "AbortError";
+          return {
+            ok: false,
+            status: isAbort ? 504 : 502,
+            msg: isAbort
+              ? "Délai dépassé lors de la communication avec Gemini."
+              : (err instanceof Error ? err.message : "Erreur réseau Gemini."),
+            aborted: isAbort,
+            networkError: !isAbort,
+          };
+        }
+      };
+
+      let attempt = await sendOnce(useThinkingZero);
+
+      // Repli propre sans thinkingConfig si le modèle rejette ce champ en HTTP 400
+      if (!attempt.ok && useThinkingZero && attempt.status === 400 && deadline - Date.now() > 1500) {
+        modelsWithoutThinkingConfig.add(model);
+        attempt = await sendOnce(false);
       }
-      const modelPayload = Object.keys(baseGenConfig).length > 0
-        ? { ...payload, generationConfig: baseGenConfig }
-        : payload;
 
-      try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify(modelPayload),
-        });
-        clearTimeout(timer);
+      if (attempt.ok) {
+        cachedWorkingModel = model;
+        return { result: { ok: true, status: 200, model, text: attempt.text }, sawNotFound };
+      }
 
-        if (res.ok) {
-          const data = await res.json();
-          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (!text) {
-            lastStatus = 502;
-            lastCode = "EMPTY_RESPONSE";
-            lastError = "Réponse vide de Google Gemini.";
-            continue;
-          }
-          cachedWorkingModel = model;
-          return { result: { ok: true, status: 200, model, text }, sawNotFound };
-        }
+      lastStatus = attempt.status;
+      lastError = attempt.msg;
 
-        const errData = await res.json().catch(() => ({}));
-        const msg = String(errData?.error?.message || `Erreur HTTP ${res.status}`);
-        lastStatus = res.status;
-        lastError = msg;
-
-        if (res.status === 401 || res.status === 403 || /API key/i.test(msg)) {
-          return { result: { ok: false, status: res.status, code: "INVALID_KEY", error: msg }, sawNotFound };
-        }
-        if (res.status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
-          return { result: { ok: false, status: 429, code: "QUOTA_EXCEEDED", error: msg }, sawNotFound };
-        }
-        if (res.status === 413) {
-          return { result: { ok: false, status: 413, code: "PAYLOAD_TOO_LARGE", error: msg }, sawNotFound };
-        }
-        if (res.status === 404 || /no longer available|not found/i.test(msg)) {
-          if (cachedWorkingModel === model) {
-            cachedWorkingModel = null;
-          }
-          lastCode = "MODEL_UNAVAILABLE";
-          sawNotFound = true;
-          continue; // Tester le modèle suivant dans le budget restant
-        }
-      } catch (err) {
-        clearTimeout(timer);
-        const isAbort = err instanceof Error && err.name === "AbortError";
-        lastStatus = isAbort ? 504 : 502;
-        lastCode = isAbort ? "TIMEOUT" : "NETWORK_ERROR";
-        lastError = isAbort
-          ? "Délai dépassé lors de la communication avec Gemini."
-          : (err instanceof Error ? err.message : "Erreur réseau Gemini.");
+      if (attempt.aborted) {
+        lastCode = "TIMEOUT";
         // Continuer sur le modèle suivant s'il reste du budget global (ex: gemini-2.5-flash-lite)
-        if (isAbort && deadline - Date.now() <= 2000) break;
+        if (deadline - Date.now() <= 2000) break;
+        continue;
+      }
+      if (attempt.networkError) {
+        lastCode = "NETWORK_ERROR";
+        continue;
+      }
+      if (attempt.status === 502 && attempt.msg === "Réponse vide de Google Gemini.") {
+        lastCode = "EMPTY_RESPONSE";
+        continue;
+      }
+      if (attempt.status === 401 || attempt.status === 403 || /API key/i.test(attempt.msg)) {
+        return { result: { ok: false, status: attempt.status, code: "INVALID_KEY", error: attempt.msg }, sawNotFound };
+      }
+      if (attempt.status === 429 || /quota|rate limit|resource_exhausted/i.test(attempt.msg)) {
+        return { result: { ok: false, status: 429, code: "QUOTA_EXCEEDED", error: attempt.msg }, sawNotFound };
+      }
+      if (attempt.status === 413) {
+        return { result: { ok: false, status: 413, code: "PAYLOAD_TOO_LARGE", error: attempt.msg }, sawNotFound };
+      }
+      if (attempt.status === 404 || /no longer available|not found/i.test(attempt.msg)) {
+        if (cachedWorkingModel === model) {
+          cachedWorkingModel = null;
+        }
+        lastCode = "MODEL_UNAVAILABLE";
+        sawNotFound = true;
+        continue; // Tester le modèle suivant dans le budget restant
       }
     }
 
@@ -701,6 +749,7 @@ Deno.serve(async (req: Request) => {
       {
         ok: true,
         mode: "edge",
+        version: "v26",
         hasGeminiKey: Boolean(serverGeminiKey),
       },
       200,
@@ -874,15 +923,15 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 4. Test de la clé Gemini serveur (budget global 16s < client 20s)
+  // 4. Test de la clé Gemini serveur (budget global 18s < client 20s, réponse ultra-rapide)
   if (action === "gemini-test") {
     const result = await callGeminiServer(
       serverGeminiKey,
       {
         contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }],
-        generationConfig: { temperature: 0 },
+        generationConfig: { temperature: 0, maxOutputTokens: 16 },
       },
-      16000
+      18000
     );
     if (!result.ok) {
       return jsonResponse(

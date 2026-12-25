@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=25">
+    <link rel="stylesheet" href="style.css?v=26">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -129,7 +129,7 @@
             <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v25 Pro
+                    <i class="fa-solid fa-code-branch"></i> v26 Pro
                 </span>
                 <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -241,6 +241,12 @@
                 <p class="paste-tip"><i class="fa-regular fa-clipboard"></i> Astuce : Touchez <strong>Coller une image</strong> sur smartphone, faites <strong>Ctrl+V</strong> sur PC ou glissez-déposez votre photo ici.</p>
             </div>
 
+            <!-- Indicateur immédiat de préparation photo -->
+            <div id="scannerPrepLoader" class="scanner-prep-loader hidden" role="status" aria-live="polite">
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                <span id="scannerPrepMsg">Préparation de la photo en cours...</span>
+            </div>
+
             <!-- Étape 2 : Atelier de Retouche & Rendu (affiché après sélection) -->
             <div id="scanEditorArea" class="scan-editor-area hidden">
                 <!-- Barre de progression IA / OCR tout en haut pour visibilité immédiate sur mobile -->
@@ -263,10 +269,10 @@
                 <!-- Actions rapides accessibles sans scroller sur mobile -->
                 <div class="scanner-quick-actions-bar">
                     <button type="button" id="quickOcrBtn" class="btn primary-btn">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> Transcrire avec l'IA
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Transcrire via IA (format recette)
                     </button>
                     <button type="button" id="quickScanOnlyBtn" class="btn ghost-btn">
-                        <i class="fa-solid fa-file-signature"></i> Garder le scan seul
+                        <i class="fa-solid fa-file-signature"></i> Importer en manuscrit
                     </button>
                 </div>
 
@@ -330,10 +336,10 @@
 
                 <!-- Les 2 Choix Principaux de l'Utilisateur -->
                 <div class="scan-decision-box">
-                    <div class="decision-card" id="chooseOcrBtn">
+                    <div class="decision-card" id="chooseOcrBtn" role="button" tabindex="0">
                         <div class="decision-icon"><i class="fa-solid fa-wand-magic-sparkles accent-icon"></i></div>
                         <div class="decision-body">
-                            <h3>1. Rédiger via IA Google Gemini</h3>
+                            <h3>1. Importer en texte structuré (IA Gemini)</h3>
                             <p>L'intelligence artificielle déchiffre l'<strong>écriture manuscrite</strong> (même difficile) et extrait fidèlement le titre, les ingrédients et les instructions.</p>
                             <div class="ai-key-status-row">
                                 <span id="scannerAiKeyPill" class="badge-pill ai-missing"><i class="fa-solid fa-circle-exclamation"></i> Clé Gemini requise</span>
@@ -341,18 +347,18 @@
                             </div>
                         </div>
                         <button type="button" class="btn decision-action-btn primary-btn">
-                            <i class="fa-solid fa-magic"></i> Rédiger via IA Gemini
+                            <i class="fa-solid fa-magic"></i> Transcrire comme un lien URL
                         </button>
                     </div>
 
-                    <div class="decision-card" id="chooseScanDocBtn">
+                    <div class="decision-card" id="chooseScanDocBtn" role="button" tabindex="0">
                         <div class="decision-icon"><i class="fa-solid fa-signature"></i></div>
                         <div class="decision-body">
-                            <h3>2. Garder comme Scan Manuscrit</h3>
+                            <h3>2. Importer en version manuscrite</h3>
                             <p>Conserve le charme authentique de l'écriture manuscrite avec le <strong>rendu document propre</strong> et zoom haute définition.</p>
                         </div>
                         <button type="button" class="btn decision-action-btn secondary-btn">
-                            <i class="fa-solid fa-file-signature"></i> Conserver le Scan
+                            <i class="fa-solid fa-file-signature"></i> Importer le scan manuscrit
                         </button>
                     </div>
                 </div>
@@ -1039,6 +1045,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=25"></script>
+    <script src="app.js?v=26"></script>
 </body>
 </html>

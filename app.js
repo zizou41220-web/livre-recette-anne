@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=25', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=26', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -65,6 +65,8 @@ let photoReplaceTarget = null;    // { source: 'existing' | 'pending', index: nu
 let photoSearchRequestToken = 0;  // Anti-race condition pour la recherche photo en ligne
 let coverPhotoApplyToken = 0;     // Anti-race condition pour le téléchargement asynchrone de couverture
 let formSessionToken = 0;         // Identifiant de session du formulaire pour annuler les tâches en arrière-plan
+let formAiSessionToken = 0;       // Identifiant de session pour ignorer une analyse IA du formulaire devenue obsolète
+let scannerLoadEpoch = 0;         // Incrémenté à chaque réinitialisation du studio pour ignorer les chargements photo obsolètes
 let scanFilterOnly = false;
 let favFilterOnly = false;    // Filtre favoris
 let favoriteRecipeIds = new Set();
@@ -302,7 +304,7 @@ function loadRecipesFromLocalCache() {
         if (parsed && Array.isArray(parsed.recipes)) {
             return parsed.recipes;
         }
-    } catch {}
+    } catch { }
     return null;
 }
 
@@ -530,6 +532,24 @@ function classifyAppError(err, context = 'general') {
         };
     }
 
+    if (code === 'INVALID_AI_JSON') {
+        return {
+            code: 'INVALID_AI_JSON',
+            title: 'Réponse IA inexploitable',
+            message: 'L’IA n’a pas renvoyé de recette exploitable. Réessayez, ou importez la photo en manuscrit.',
+            retryable: true
+        };
+    }
+
+    if (code === 'TOO_MANY_PAGES') {
+        return {
+            code: 'TOO_MANY_PAGES',
+            title: 'Trop de pages pour l’IA',
+            message: 'Maximum 6 pages par analyse IA. Supprimez des pages (croix sur l’onglet) ou importez la photo en manuscrit.',
+            retryable: true
+        };
+    }
+
     if (context === 'db' || /supabase|postgrest|PGRST|Failed to fetch/i.test(rawMsg)) {
         return {
             code: 'DB_ERROR',
@@ -746,7 +766,7 @@ function setupDeviceSyncModal() {
                     }
                 }
             })
-            .catch(() => {})
+            .catch(() => { })
             .finally(() => clearTimeout(ipTimer));
     }
 
@@ -844,6 +864,7 @@ function closeRecipeModal() {
     if (recipeModal) recipeModal.classList.add('hidden');
     editingRecipeId = null;
     formSessionToken++;
+    formAiSessionToken++;
     photoSearchRequestToken++;
     coverPhotoApplyToken++;
     urlCandidateImages = [];
@@ -953,6 +974,13 @@ function setupNavigationAndModals() {
 
     const closeScannerAndRestoreIfNeeded = () => {
         ocrRequestToken++;
+        isOcrRunning = false;
+        const quickOcrBtnEl = document.getElementById('quickOcrBtn');
+        const chooseOcrBtnEl = document.getElementById('chooseOcrBtn');
+        if (quickOcrBtnEl) quickOcrBtnEl.disabled = false;
+        if (chooseOcrBtnEl) chooseOcrBtnEl.style.pointerEvents = '';
+        document.getElementById('scannerPrepLoader')?.classList.add('hidden');
+        document.getElementById('ocrProgressContainer')?.classList.add('hidden');
         scannerModal.classList.add('hidden');
         if (scannerLaunchedFromForm) {
             scannerLaunchedFromForm = false;
@@ -1089,6 +1117,16 @@ async function compressImageBlob(blob, maxDim = 1600, quality = 0.85) {
     }
 }
 
+/**
+ * Affiche / masque l'indicateur de préparation de la photo dans le studio scanner
+ */
+function setScannerPrepLoading(visible, message = "Préparation de la photo...") {
+    const loader = document.getElementById('scannerPrepLoader');
+    const msg = document.getElementById('scannerPrepMsg');
+    if (msg && visible && message) msg.textContent = message;
+    if (loader) loader.classList.toggle('hidden', !visible);
+}
+
 function handleScannerImageFile(file, isAppend = false, options = {}) {
     if (!file || (file.type && !file.type.startsWith('image/'))) {
         showToast("Veuillez sélectionner un fichier image valide.", "error");
@@ -1100,85 +1138,131 @@ function handleScannerImageFile(file, isAppend = false, options = {}) {
 
     const shouldAppend = Boolean(isAppend || pendingScannerLoads > 0);
     pendingScannerLoads++;
+    const loadEpoch = scannerLoadEpoch;
+    const isStaleLoad = () => loadEpoch !== scannerLoadEpoch;
+
+    // Retour visuel immédiat : l'utilisateur voit tout de suite que la photo est prise en compte
+    setScannerPrepLoading(true, "Préparation de la photo...");
+    try {
+        const scannerModalEl = document.getElementById('scannerModal');
+        if (scannerModalEl) {
+            scannerModalEl.scrollTop = 0;
+            const modalScroll = scannerModalEl.querySelector('.modal-content');
+            if (modalScroll) modalScroll.scrollTop = 0;
+        }
+    } catch { }
+
+    // Décrémente toujours une seule fois le compteur et masque le loader quand plus rien n'est en cours
+    let settled = false;
+    const settleLoad = () => {
+        if (settled) return;
+        settled = true;
+        pendingScannerLoads = Math.max(0, pendingScannerLoads - 1);
+        if (pendingScannerLoads === 0) setScannerPrepLoading(false);
+    };
 
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
         URL.revokeObjectURL(objectUrl);
-        // Redimensionner à une taille de travail optimale (max 1800px)
-        const maxDim = 1800;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxDim || h > maxDim) {
-            if (w > h) {
-                h = Math.round((h * maxDim) / w);
-                w = maxDim;
-            } else {
-                w = Math.round((w * maxDim) / h);
-                h = maxDim;
+        if (isStaleLoad()) return;
+
+        let dataUrl = '';
+        try {
+            // Redimensionner à une taille de travail optimale (max 1800px)
+            const maxDim = 1800;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxDim || h > maxDim) {
+                if (w > h) {
+                    h = Math.round((h * maxDim) / w);
+                    w = maxDim;
+                } else {
+                    w = Math.round((w * maxDim) / h);
+                    h = maxDim;
+                }
             }
+
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = w;
+            tempCanvas.height = h;
+            try {
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCtx.drawImage(img, 0, 0, w, h);
+                dataUrl = tempCanvas.toDataURL('image/jpeg', 0.90);
+            } finally {
+                releaseCanvasMemory(tempCanvas);
+            }
+            if (!dataUrl || dataUrl === 'data:,') {
+                throw new Error("Canvas vide (mémoire insuffisante).");
+            }
+        } catch (err) {
+            console.error("Erreur préparation photo scanner:", err);
+            settleLoad();
+            showToast("Impossible de préparer cette photo sur votre appareil.", "error");
+            return;
         }
-
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = w;
-        tempCanvas.height = h;
-        const tempCtx = tempCanvas.getContext('2d');
-        tempCtx.drawImage(img, 0, 0, w, h);
-
-        const dataUrl = tempCanvas.toDataURL('image/jpeg', 0.90);
-        releaseCanvasMemory(tempCanvas);
 
         const cleanImg = new Image();
         cleanImg.onload = () => {
-            pendingScannerLoads = Math.max(0, pendingScannerLoads - 1);
-            const newPageObj = {
-                originalImage: cleanImg,
-                filter: 'scan-doc',
-                rotation: 0,
-                contrast: 15
-            };
+            if (isStaleLoad()) return;
+            try {
+                settleLoad();
+                const newPageObj = {
+                    originalImage: cleanImg,
+                    filter: 'scan-doc',
+                    rotation: 0,
+                    contrast: 15
+                };
 
-            const appendNow = shouldAppend && scannedPages.length > 0;
-            if (!appendNow) {
-                scannedPages = [newPageObj];
-                activePageIndex = 0;
-            } else {
-                scannedPages.push(newPageObj);
-                activePageIndex = scannedPages.length - 1;
-                showToast(`Page ${scannedPages.length} ajoutée ! Cliquez sur « Transcrire avec l'IA » quand toutes les pages sont prêtes.`, "success");
-            }
+                const appendNow = shouldAppend && scannedPages.length > 0;
+                if (!appendNow) {
+                    scannedPages = [newPageObj];
+                    activePageIndex = 0;
+                } else {
+                    scannedPages.push(newPageObj);
+                    activePageIndex = scannedPages.length - 1;
+                    showToast(`Page ${scannedPages.length} ajoutée ! Cliquez sur « Transcrire avec l'IA » quand toutes les pages sont prêtes.`, "success");
+                }
 
-            if (scanUploadZone) scanUploadZone.classList.add('hidden');
-            if (scanEditorArea) scanEditorArea.classList.remove('hidden');
+                if (scanUploadZone) scanUploadZone.classList.add('hidden');
+                if (scanEditorArea) scanEditorArea.classList.remove('hidden');
 
-            updateScannerPagesBar();
-            loadActivePageControls();
-            renderScannedImage();
+                updateScannerPagesBar();
+                loadActivePageControls();
+                renderScannedImage();
 
-            const shouldAutoAi = options.forceAutoAi === true || (!appendNow && pendingScannerLoads === 0 && isAutoAiScanEnabled());
-            if (shouldAutoAi && !isOcrRunning) {
-                const scheduledToken = ocrRequestToken;
-                setTimeout(() => {
-                    const scannerModal = document.getElementById('scannerModal');
-                    if (
-                        scheduledToken === ocrRequestToken &&
-                        scannerModal && !scannerModal.classList.contains('hidden') &&
-                        scannedPages.length > 0 && !isOcrRunning
-                    ) {
-                        runGeminiVisionOcr({ autoTriggered: true });
-                    }
-                }, 80);
+                const shouldAutoAi = options.forceAutoAi === true || (!appendNow && pendingScannerLoads === 0 && isAutoAiScanEnabled());
+                if (shouldAutoAi && !isOcrRunning) {
+                    const scheduledToken = ocrRequestToken;
+                    setTimeout(() => {
+                        const scannerModal = document.getElementById('scannerModal');
+                        if (
+                            scheduledToken === ocrRequestToken &&
+                            scannerModal && !scannerModal.classList.contains('hidden') &&
+                            scannedPages.length > 0 && !isOcrRunning
+                        ) {
+                            runGeminiVisionOcr({ autoTriggered: true });
+                        }
+                    }, 80);
+                }
+            } catch (err) {
+                console.error("Erreur affichage page scannée:", err);
+                settleLoad();
+                showToast("Impossible de préparer cette photo sur votre appareil.", "error");
             }
         };
         cleanImg.onerror = () => {
-            pendingScannerLoads = Math.max(0, pendingScannerLoads - 1);
+            if (isStaleLoad()) return;
+            settleLoad();
             showToast("Impossible de préparer l'image sur cet appareil.", "error");
         };
         cleanImg.src = dataUrl;
     };
     img.onerror = () => {
-        pendingScannerLoads = Math.max(0, pendingScannerLoads - 1);
         URL.revokeObjectURL(objectUrl);
+        if (isStaleLoad()) return;
+        settleLoad();
         showToast("Impossible de charger l'image sur cet appareil.", "error");
     };
     img.src = objectUrl;
@@ -1346,10 +1430,22 @@ function setupScannerStudio() {
     }
 
     // Option 1 : Rédiger automatiquement via IA Google Gemini (multi-pages)
+    // Active une carte-option non <button> au clavier (Entrée / Espace)
+    const bindKeyboardActivation = (el, handler) => {
+        if (!el || el.tagName === 'BUTTON') return;
+        el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                handler();
+            }
+        });
+    };
+
     if (chooseOcrBtn) {
         chooseOcrBtn.addEventListener('click', async () => {
             await runGeminiVisionOcr();
         });
+        bindKeyboardActivation(chooseOcrBtn, () => runGeminiVisionOcr());
     }
 
     if (quickOcrBtn) {
@@ -1378,6 +1474,7 @@ function setupScannerStudio() {
         chooseScanDocBtn.addEventListener('click', async () => {
             await keepAsHandwrittenScan();
         });
+        bindKeyboardActivation(chooseScanDocBtn, () => keepAsHandwrittenScan());
     }
 
     if (quickScanOnlyBtn) {
@@ -1510,10 +1607,24 @@ function setupPasteSupport() {
 }
 
 function resetScannerStudio() {
+    // Annule toute analyse IA / enregistrement en cours et libère tous les verrous
     ocrRequestToken++;
+    scannerLoadEpoch++;
+    isOcrRunning = false;
+    isSavingScan = false;
     pendingScannerLoads = 0;
     scannedPages = [];
     activePageIndex = 0;
+
+    const quickOcrBtnEl = document.getElementById('quickOcrBtn');
+    const chooseOcrBtnEl = document.getElementById('chooseOcrBtn');
+    const quickScanOnlyBtnEl = document.getElementById('quickScanOnlyBtn');
+    const chooseScanDocBtnEl = document.getElementById('chooseScanDocBtn');
+    if (quickOcrBtnEl) quickOcrBtnEl.disabled = false;
+    if (chooseOcrBtnEl) chooseOcrBtnEl.style.pointerEvents = '';
+    if (quickScanOnlyBtnEl) quickScanOnlyBtnEl.disabled = false;
+    if (chooseScanDocBtnEl) chooseScanDocBtnEl.style.pointerEvents = '';
+    setScannerPrepLoading(false);
 
     const canvas = document.getElementById('scannerCanvas');
     if (canvas) {
@@ -1522,8 +1633,10 @@ function resetScannerStudio() {
 
     const cameraInput = document.getElementById('cameraDirectInput');
     const galleryInput = document.getElementById('galleryFileInput');
+    const addAnotherInput = document.getElementById('addAnotherPageInput');
     if (cameraInput) cameraInput.value = '';
     if (galleryInput) galleryInput.value = '';
+    if (addAnotherInput) addAnotherInput.value = '';
 
     document.getElementById('scanUploadZone')?.classList.remove('hidden');
     document.getElementById('scanEditorArea')?.classList.add('hidden');
@@ -1840,7 +1953,7 @@ async function syncCloudApiKey() {
                         content: JSON.stringify({ gemini_api_key: currentLocalKey })
                     }).eq('id', data.id);
                 }
-            } catch (e) {}
+            } catch (e) { }
         } else if (currentLocalKey) {
             await supabaseClient.from('recipes').insert([{
                 title: '__APP_CONFIG__',
@@ -2252,8 +2365,12 @@ async function callGeminiVision(apiKey, imagesBase64) {
                 }
                 return data.recipe;
             }
+            const emptyErr = new Error("Le serveur IA a répondu sans recette exploitable.");
+            emptyErr.code = 'INVALID_AI_JSON';
+            throw emptyErr;
         } catch (err) {
-            if (!shouldFallbackFromEdgeError(err, apiKey)) throw err;
+            const canFallbackLocally = Boolean(apiKey) && err && err.code === 'INVALID_AI_JSON';
+            if (!canFallbackLocally && !shouldFallbackFromEdgeError(err, apiKey)) throw err;
             console.warn("Edge gemini-vision timeout/indisponible, repli clé locale:", err.message);
         }
     }
@@ -2788,7 +2905,7 @@ function isExcludedPageImageUrl(url) {
     try {
         const u = new URL(safe);
         decodedPath = decodeURIComponent(u.pathname + ' ' + u.search).toLowerCase();
-    } catch {}
+    } catch { }
     if (EXCLUDED_PAGE_IMAGE_RE.test(decodedPath)) return true;
     return false;
 }
@@ -2908,7 +3025,7 @@ function extractCandidateImagesFromHtml(html, pageUrl, schemaItem = null) {
                             extractSchemaImageUrls(node, pageUrl).forEach(u => addCandidate(u, { strictSize: false }));
                         }
                     }
-                } catch {}
+                } catch { }
             }
         }
 
@@ -3051,7 +3168,7 @@ function isBadWikimediaPhotoName(nameOrUrl) {
     let decoded = String(nameOrUrl);
     try {
         decoded = decodeURIComponent(decoded);
-    } catch {}
+    } catch { }
     return BAD_WIKIMEDIA_NAME_RE.test(decoded);
 }
 
@@ -3319,7 +3436,7 @@ async function applyCoverPhotoFromUrl(imageUrl, options = {}) {
                 renderFormImagePreviews();
                 updateCandidateSelectionUI();
             }
-        } catch {}
+        } catch { }
     }
 
     return true;
@@ -3916,7 +4033,7 @@ async function importRecipeFromWebUrl(rawUrl) {
                             renderUrlPhotoPicker(onlinePhotos, `📸 ${onlinePhotos.length} photos suggérées — choisissez celle que vous voulez :`);
                         }
                     })
-                    .catch(() => {});
+                    .catch(() => { });
             }
         }
 
@@ -4010,7 +4127,7 @@ async function fetchImageAsBlob(imageUrl) {
                 const blob = await res.blob();
                 if (blob && blob.type.startsWith('image/')) return blob;
             }
-        } catch {}
+        } catch { }
     }
 
     // 2. Tentative directe (rapide sur Wikipédia / Wikimedia Commons / CDN CORS-compatibles, timeout 3.5s)
@@ -4024,7 +4141,7 @@ async function fetchImageAsBlob(imageUrl) {
             clearTimeout(directTimer);
             if (blob && blob.type.startsWith('image/')) return blob;
         }
-    } catch {} finally {
+    } catch { } finally {
         if (directTimer) clearTimeout(directTimer);
     }
 
@@ -4040,7 +4157,7 @@ async function fetchImageAsBlob(imageUrl) {
             clearTimeout(timer);
             if (blob && blob.type.startsWith('image/')) return blob;
         }
-    } catch {} finally {
+    } catch { } finally {
         if (timer) clearTimeout(timer);
     }
     return null;
@@ -4052,7 +4169,8 @@ async function fetchImageAsBlob(imageUrl) {
 async function ensureGeminiVisionReady() {
     let apiKey = getGeminiApiKey();
 
-    if (!edgeProxyState.checked) {
+    // Relance le diagnostic si jamais effectué ou si un échec transitoire au démarrage a laissé l'état « indisponible »
+    if (!edgeProxyState.checked || (!edgeProxyState.available && !apiKey)) {
         await checkEdgeProxyHealth();
     }
 
@@ -4166,7 +4284,7 @@ async function blobToOcrBase64(blobOrUrl, maxDim = 1600) {
             try {
                 const res = await fetch(blobOrUrl, { signal: controller.signal });
                 if (res.ok) blob = await res.blob();
-            } catch {} finally {
+            } catch { } finally {
                 clearTimeout(timer);
             }
             if (!blob) {
@@ -4223,6 +4341,7 @@ async function runGeminiVisionOcr(options = {}) {
 
     const quickOcrBtn = document.getElementById('quickOcrBtn');
     const chooseOcrBtn = document.getElementById('chooseOcrBtn');
+    // Seuls les boutons IA sont verrouillés : le mode manuscrit reste toujours disponible pendant l'analyse
     if (quickOcrBtn) quickOcrBtn.disabled = true;
     if (chooseOcrBtn) chooseOcrBtn.style.pointerEvents = 'none';
 
@@ -4231,6 +4350,20 @@ async function runGeminiVisionOcr(options = {}) {
     const statusMsg = document.getElementById('ocrStatusMsg');
     const noteElem = document.getElementById('ocrEngineNote');
     const scannerErrBox = document.getElementById('scannerErrorBox');
+
+    // Progression immédiate (avant tout appel réseau) pour que l'utilisateur voie que l'IA démarre
+    if (scannerErrBox) {
+        scannerErrBox.classList.add('hidden');
+        scannerErrBox.innerHTML = '';
+    }
+    if (progressContainer) {
+        progressContainer.classList.remove('hidden');
+        if (progressBar) progressBar.style.width = '10%';
+        if (statusMsg) statusMsg.textContent = "Connexion à l'IA Gemini...";
+        try {
+            progressContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch { }
+    }
 
     try {
         const { ready, apiKey } = await ensureGeminiVisionReady();
@@ -4260,14 +4393,14 @@ async function runGeminiVisionOcr(options = {}) {
             return;
         }
 
-        if (scannerErrBox) {
-            scannerErrBox.classList.add('hidden');
-            scannerErrBox.innerHTML = '';
+        if (scannedPages.length > 6) {
+            const tooManyErr = new Error("Maximum 6 pages par analyse IA.");
+            tooManyErr.code = 'TOO_MANY_PAGES';
+            throw tooManyErr;
         }
 
-        progressContainer.classList.remove('hidden');
-        progressBar.style.width = '20%';
-        statusMsg.textContent = "Préparation des scans pour l'IA Gemini...";
+        if (progressBar) progressBar.style.width = '20%';
+        if (statusMsg) statusMsg.textContent = "Préparation des scans pour l'IA Gemini...";
         if (noteElem) {
             noteElem.textContent = edgeProxyState.hasServerKey
                 ? "Lecture et déchiffrement via Google Gemini (mode sécurisé serveur)..."
@@ -4297,8 +4430,29 @@ async function runGeminiVisionOcr(options = {}) {
 
         if (myRequestToken !== ocrRequestToken) return;
 
-        progressBar.style.width = '55%';
-        statusMsg.textContent = `Déchiffrement IA de ${snapshotPages.length} page(s) en cours...`;
+        // Pré-contrôle de la taille cumulée : ré-encodage plus léger si nécessaire
+        const totalB64Size = (list) => list.reduce((sum, b64) => sum + (b64 ? b64.length : 0), 0);
+        if (totalB64Size(base64Images) > 3.8 * 1024 * 1024) {
+            if (statusMsg) statusMsg.textContent = "Optimisation des images pour l'envoi...";
+            const lighterImages = [];
+            for (const page of snapshotPages) {
+                const lightCanvas = createOcrCanvasForPage(page, 1280, false);
+                const lightUrl = lightCanvas.toDataURL('image/jpeg', 0.78);
+                releaseCanvasMemory(lightCanvas);
+                lighterImages.push(lightUrl.split(',')[1]);
+            }
+            base64Images = lighterImages;
+            if (totalB64Size(base64Images) > 4 * 1024 * 1024) {
+                const bigErr = new Error("Images trop volumineuses pour l'analyse IA.");
+                bigErr.code = 'PAYLOAD_TOO_LARGE';
+                throw bigErr;
+            }
+        }
+
+        if (myRequestToken !== ocrRequestToken) return;
+
+        if (progressBar) progressBar.style.width = '55%';
+        if (statusMsg) statusMsg.textContent = `Déchiffrement IA de ${snapshotPages.length} page(s) en cours...`;
 
         const parsed = await callGeminiVision(apiKey, base64Images);
 
@@ -4308,8 +4462,8 @@ async function runGeminiVisionOcr(options = {}) {
             return;
         }
 
-        progressBar.style.width = '100%';
-        statusMsg.textContent = "Recette déchiffrée avec succès !";
+        if (progressBar) progressBar.style.width = '100%';
+        if (statusMsg) statusMsg.textContent = "Recette déchiffrée avec succès !";
 
         // Fermer le scanner et pré-remplir le formulaire (sans écraser une édition en cours)
         scannerModal.classList.add('hidden');
@@ -4332,19 +4486,31 @@ async function runGeminiVisionOcr(options = {}) {
         console.error("Erreur Gemini Vision:", err);
         const classified = classifyAppError(err, 'scanner-ocr');
         if (scannerErrBox) {
-            renderInlineError(scannerErrBox, classified, {
+            const withManuscriptHint = {
+                ...classified,
+                message: `${classified.message || ''} Vous pouvez aussi cliquer sur « Importer en manuscrit » juste en dessous pour enregistrer la photo sans attendre l’IA.`.trim()
+            };
+            renderInlineError(scannerErrBox, withManuscriptHint, {
                 onRetry: () => runGeminiVisionOcr(),
                 onDismiss: () => scannerErrBox.classList.add('hidden')
             });
+            try {
+                scannerErrBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } catch { }
         }
         showToast(`${classified.title} : ${classified.message}`, "error");
     } finally {
-        isOcrRunning = false;
-        if (quickOcrBtn) quickOcrBtn.disabled = false;
-        if (chooseOcrBtn) chooseOcrBtn.style.pointerEvents = '';
-        setTimeout(() => {
-            if (progressContainer) progressContainer.classList.add('hidden');
-        }, 500);
+        // Ne jamais toucher à l'état d'une tentative plus récente (ou d'un reset du scanner)
+        if (myRequestToken === ocrRequestToken) {
+            isOcrRunning = false;
+            if (quickOcrBtn) quickOcrBtn.disabled = false;
+            if (chooseOcrBtn) chooseOcrBtn.style.pointerEvents = '';
+            setTimeout(() => {
+                if (myRequestToken === ocrRequestToken && progressContainer) {
+                    progressContainer.classList.add('hidden');
+                }
+            }, 500);
+        }
     }
 }
 
@@ -4352,7 +4518,10 @@ async function runGeminiVisionOcr(options = {}) {
  * Analyse directement les photos déjà présentes dans le formulaire (#recipeModal) via Gemini Vision
  */
 async function analyzeFormImagesWithAi() {
-    if (isOcrRunning) return;
+    if (isOcrRunning) {
+        showToast("Une analyse IA est déjà en cours, patientez un instant.", "info");
+        return;
+    }
     const allSources = [...currentRecipeImages, ...pendingImageBlobs];
     if (allSources.length === 0) {
         showToast("Ajoutez d'abord une photo ou collez une image.", "info");
@@ -4360,6 +4529,12 @@ async function analyzeFormImagesWithAi() {
     }
 
     isOcrRunning = true;
+    const myOcrToken = ++ocrRequestToken;
+    const myFormAiSession = formAiSessionToken;
+    const isFormAiStale = () =>
+        myOcrToken !== ocrRequestToken ||
+        myFormAiSession !== formAiSessionToken ||
+        document.getElementById('recipeModal')?.classList.contains('hidden');
     const progressEl = document.getElementById('formAiProgress');
     const progressText = document.getElementById('formAiProgressText');
     const errBox = document.getElementById('formAiErrorBox');
@@ -4373,6 +4548,7 @@ async function analyzeFormImagesWithAi() {
 
     try {
         const { ready, apiKey } = await ensureGeminiVisionReady();
+        if (isFormAiStale()) return;
         if (!ready) {
             if (errBox) {
                 renderInlineError(errBox, {
@@ -4386,7 +4562,9 @@ async function analyzeFormImagesWithAi() {
                     onRetry: () => analyzeFormImagesWithAi(),
                     onDismiss: () => errBox.classList.add('hidden')
                 });
+                try { errBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch { }
             }
+            showToast("Veuillez renseigner votre clé gratuite Google Gemini pour transcrire la photo.", "info");
             return;
         }
 
@@ -4396,6 +4574,7 @@ async function analyzeFormImagesWithAi() {
         const base64Images = [];
         for (const src of allSources) {
             base64Images.push(await blobToOcrBase64(src, 1600));
+            if (isFormAiStale()) return;
         }
 
         if (progressText) {
@@ -4403,6 +4582,8 @@ async function analyzeFormImagesWithAi() {
         }
 
         const parsed = await callGeminiVision(apiKey, base64Images);
+        // Ignorer le résultat si le formulaire a été fermé, réinitialisé ou si le scanner a repris la main
+        if (isFormAiStale()) return;
         applyAiParsedRecipeToForm(parsed, [], base64Images.length);
 
         const recipeModal = document.getElementById('recipeModal');
@@ -4410,6 +4591,7 @@ async function analyzeFormImagesWithAi() {
         if (modalScroll) modalScroll.scrollTop = 0;
         showToast("Photo retranscrite avec succès par l'IA Gemini !", "success");
     } catch (err) {
+        if (isFormAiStale()) return;
         console.error("Erreur analyse image formulaire:", err);
         const classified = classifyAppError(err, 'scanner-ocr');
         if (errBox) {
@@ -4417,10 +4599,11 @@ async function analyzeFormImagesWithAi() {
                 onRetry: () => analyzeFormImagesWithAi(),
                 onDismiss: () => errBox.classList.add('hidden')
             });
+            try { errBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch { }
         }
         showToast(`${classified.title} : ${classified.message}`, "error");
     } finally {
-        isOcrRunning = false;
+        if (myOcrToken === ocrRequestToken) isOcrRunning = false;
         if (analyzeBtn) analyzeBtn.disabled = false;
         if (progressEl) progressEl.classList.add('hidden');
     }
@@ -4605,7 +4788,7 @@ function parseRecipeFromText(text) {
     }
 
     const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-    
+
     // Détection du Titre (première ligne significative)
     let title = "Recette";
     let startIndex = 0;
@@ -4676,12 +4859,21 @@ function parseRecipeFromText(text) {
 /* 5. OPTION 2 : CONSERVER LE SCAN MANUSCRIT (MULTI-PAGES)      */
 /* ============================================================ */
 async function keepAsHandwrittenScan() {
-    if (isSavingScan) return;
     if (scannedPages.length === 0) {
         showToast("Aucune page scannée.", "error");
         return;
     }
 
+    // Annule toute analyse IA en cours pour que l'import manuscrit soit instantané
+    ocrRequestToken++;
+    isOcrRunning = false;
+    const quickOcrBtnEl = document.getElementById('quickOcrBtn');
+    const chooseOcrBtnEl = document.getElementById('chooseOcrBtn');
+    if (quickOcrBtnEl) quickOcrBtnEl.disabled = false;
+    if (chooseOcrBtnEl) chooseOcrBtnEl.style.pointerEvents = '';
+    document.getElementById('ocrProgressContainer')?.classList.add('hidden');
+
+    if (isSavingScan) return;
     isSavingScan = true;
     const quickScanOnlyBtn = document.getElementById('quickScanOnlyBtn');
     const chooseScanDocBtn = document.getElementById('chooseScanDocBtn');
@@ -4733,6 +4925,9 @@ async function keepAsHandwrittenScan() {
             setTimeout(() => titleInput.focus(), 100);
         }
         showToast(`Scan de ${newPageBlobs.length} page(s) prêt ! Entrez un titre puis cliquez sur Enregistrer.`, "success");
+    } catch (err) {
+        console.error("Erreur préparation scan manuscrit:", err);
+        showToast(`Impossible de préparer le scan manuscrit : ${(err && err.message) || 'erreur inconnue'}`, "error");
     } finally {
         isSavingScan = false;
         if (quickScanOnlyBtn) quickScanOnlyBtn.disabled = false;
@@ -5115,6 +5310,8 @@ function setupRecipeForm() {
             const contentVal = document.getElementById('recipeContent')?.value.trim();
             if (isAutoAiScanEnabled() && !titleVal && !contentVal) {
                 await analyzeFormImagesWithAi();
+            } else {
+                showToast("Photo ajoutée ! Cliquez sur « Analyser les photos avec l'IA » si vous souhaitez retranscrire le texte.", "info");
             }
         });
     }
@@ -5137,6 +5334,8 @@ function setupRecipeForm() {
             const contentVal = document.getElementById('recipeContent')?.value.trim();
             if (isAutoAiScanEnabled() && !titleVal && !contentVal) {
                 await analyzeFormImagesWithAi();
+            } else {
+                showToast("Photo ajoutée ! Cliquez sur « Analyser les photos avec l'IA » si vous souhaitez retranscrire le texte.", "info");
             }
         });
     }
@@ -5228,7 +5427,7 @@ function setupRecipeForm() {
                                     method: 'HEAD',
                                     signal: headController.signal
                                 });
-                            } catch {} finally {
+                            } catch { } finally {
                                 clearTimeout(headTimer);
                             }
                             if (checkRes && checkRes.ok) {
@@ -5328,6 +5527,7 @@ function resetRecipeForm() {
     currentRecipeImages = [];
     pendingImageBlobs = [];
     formSessionToken++;
+    formAiSessionToken++;
     photoSearchRequestToken++;
     coverPhotoApplyToken++;
     urlCandidateImages = [];
@@ -5448,7 +5648,7 @@ async function loadRecipes() {
                     if (cleanUrl !== r.url) {
                         r.url = cleanUrl;
                         // Réparer automatiquement en arrière-plan le lien malformé dans Supabase
-                        supabaseClient.from('recipes').update({ url: cleanUrl }).eq('id', r.id).then(() => {}).catch(() => {});
+                        supabaseClient.from('recipes').update({ url: cleanUrl }).eq('id', r.id).then(() => { }).catch(() => { });
                     }
                 }
                 return r;
@@ -5594,7 +5794,7 @@ function extractRecipeCardMeta(recipe) {
                 if (parsedUrl.hostname && parsedUrl.hostname.includes('.')) {
                     domain = parsedUrl.hostname.replace(/^www\./i, '').toLowerCase();
                 }
-            } catch {}
+            } catch { }
         }
     }
 
@@ -5619,7 +5819,7 @@ function applyViewMode(mode, persist = true) {
     if (persist) {
         try {
             localStorage.setItem(VIEW_MODE_KEY, safeMode);
-        } catch {}
+        } catch { }
     }
 
     const recipesGrid = document.getElementById('recipesGrid');
@@ -5650,7 +5850,7 @@ function setupViewAndSortControls() {
         if (['magazine', 'gallery', 'index'].includes(storedView)) savedView = storedView;
         const storedSort = localStorage.getItem(SORT_MODE_KEY);
         if (['recent', 'alpha', 'fav'].includes(storedSort)) savedSort = storedSort;
-    } catch {}
+    } catch { }
 
     currentSortMode = savedSort;
     applyViewMode(savedView, false);
@@ -5681,7 +5881,7 @@ function setupViewAndSortControls() {
                 currentSortMode = ['recent', 'alpha', 'fav'].includes(val) ? val : 'recent';
                 try {
                     localStorage.setItem(SORT_MODE_KEY, currentSortMode);
-                } catch {}
+                } catch { }
                 renderRecipes();
             });
         }
@@ -5959,7 +6159,7 @@ async function deleteRecipeWithConfirm(recipe, triggerBtn = null) {
         // Nettoyage best-effort des fichiers dans Supabase Storage
         const storagePaths = extractStoragePathsFromRecipe(recipe);
         if (storagePaths.length > 0) {
-            supabaseClient.storage.from('recipe-images').remove(storagePaths).catch(() => {});
+            supabaseClient.storage.from('recipe-images').remove(storagePaths).catch(() => { });
         }
 
         // Retirer des favoris locaux
@@ -6583,7 +6783,7 @@ function openViewModal(recipe) {
     const openRescanForRecipe = () => {
         viewModal.classList.add('hidden');
         openEditModal(recipe);
-        currentRecipeImages = [];
+        // Les photos existantes sont conservées : si l'utilisateur annule le scanner, rien n'est perdu
         renderFormImagePreviews();
         if (isPlaceholderScanText) {
             document.getElementById('recipeContent').value = '';
@@ -6890,7 +7090,7 @@ function loadFavoritesFromStorage() {
 function saveFavoritesToStorage() {
     try {
         localStorage.setItem('anne_fav_recipe_ids', JSON.stringify(Array.from(favoriteRecipeIds)));
-    } catch (e) {}
+    } catch (e) { }
     updateFavoritesCountUI();
 }
 
@@ -7081,14 +7281,14 @@ function renderStructuredIngredientsHtml(ingredients, currentPortions, basePorti
         <h4 class="recipe-section-title"><i class="fa-solid fa-mortar-pestle"></i> Ingrédients (${currentPortions} pers.) :</h4>
         <ul class="recipe-ingredients-list">
             ${ingredients.map((ing, idx) => {
-                const scaledText = escapeHtml(scaleIngredientAmount(ing, currentPortions, basePortions));
-                return `
+        const scaledText = escapeHtml(scaleIngredientAmount(ing, currentPortions, basePortions));
+        return `
                     <li class="recipe-ingredient-item" data-idx="${idx}">
                         <input type="checkbox" id="ing_chk_${idx}">
                         <label for="ing_chk_${idx}" style="cursor:pointer; flex:1;">${scaledText}</label>
                     </li>
                 `;
-            }).join('')}
+    }).join('')}
         </ul>
     `;
 }
@@ -7146,7 +7346,7 @@ function loadGroceryFromStorage() {
 function saveGroceryToStorage() {
     try {
         localStorage.setItem('anne_grocery_list', JSON.stringify(groceryList));
-    } catch (e) {}
+    } catch (e) { }
     updateGroceryCountBadge();
     renderGroceryListItems();
 }
@@ -7170,7 +7370,7 @@ function setGroceryViewMode(mode, persist = true) {
     if (persist) {
         try {
             localStorage.setItem(GROCERY_VIEW_MODE_KEY, safeMode);
-        } catch {}
+        } catch { }
     }
     const allBtn = document.getElementById('groceryViewAllBtn');
     const byRecipeBtn = document.getElementById('groceryViewByRecipeBtn');
@@ -7201,7 +7401,7 @@ function setupGroceryModal() {
     try {
         const stored = localStorage.getItem(GROCERY_VIEW_MODE_KEY);
         if (stored === 'by-recipe' || stored === 'all') savedGroceryView = stored;
-    } catch {}
+    } catch { }
     setGroceryViewMode(savedGroceryView, false);
 
     if (viewAllBtn) {
@@ -7279,7 +7479,7 @@ function setupGroceryModal() {
                 navigator.share({
                     title: "Ma Liste de Courses",
                     text: textToShare
-                }).catch(() => {});
+                }).catch(() => { });
             } else {
                 navigator.clipboard.writeText(textToShare).then(() => {
                     showToast("Liste copiée dans le presse-papier ! Vous pouvez la coller dans WhatsApp ou SMS.", "success");
@@ -7477,7 +7677,7 @@ function ensureCookAudioUnlocked() {
             cookAudioCtx = new AudioCtx();
         }
         if (cookAudioCtx.state === 'suspended') {
-            cookAudioCtx.resume().catch(() => {});
+            cookAudioCtx.resume().catch(() => { });
         }
         return cookAudioCtx;
     } catch {
@@ -7489,9 +7689,9 @@ function closeCookAudioContext() {
     if (cookAudioCtx) {
         try {
             if (cookAudioCtx.state !== 'closed') {
-                cookAudioCtx.close().catch(() => {});
+                cookAudioCtx.close().catch(() => { });
             }
-        } catch {}
+        } catch { }
         cookAudioCtx = null;
     }
 }
@@ -7503,7 +7703,7 @@ function getStoredCookFontSize() {
         if (Number.isFinite(raw) && raw >= 16 && raw <= 34) {
             return raw;
         }
-    } catch {}
+    } catch { }
     return defaultSize;
 }
 
@@ -7516,7 +7716,7 @@ function applyCookFontSize(size, persist = true) {
     if (persist) {
         try {
             localStorage.setItem(COOK_FONT_SIZE_KEY, String(clamped));
-        } catch {}
+        } catch { }
     }
     const decBtn = document.getElementById('cookFontDecBtn');
     const incBtn = document.getElementById('cookFontIncBtn');
@@ -7768,7 +7968,7 @@ async function requestWakeLock() {
     try {
         if ('wakeLock' in navigator) {
             if (cookWakeLock !== null) {
-                try { await cookWakeLock.release(); } catch {}
+                try { await cookWakeLock.release(); } catch { }
                 cookWakeLock = null;
             }
             cookWakeLock = await navigator.wakeLock.request('screen');
@@ -7790,7 +7990,7 @@ function releaseWakeLock() {
     if (cookWakeLock !== null) {
         try {
             cookWakeLock.release();
-        } catch (e) {}
+        } catch (e) { }
         cookWakeLock = null;
     }
 }
@@ -7995,7 +8195,7 @@ function startCookTimer() {
             if (btn) btn.innerHTML = '<i class="fa-solid fa-play"></i> Démarrer';
             playTimerSoundAlert();
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                try { navigator.vibrate([200, 100, 200]); } catch {}
+                try { navigator.vibrate([200, 100, 200]); } catch { }
             }
             const widget = document.getElementById('cookTimerWidget');
             if (widget) {
@@ -8086,7 +8286,7 @@ function playTimerSoundAlert() {
             osc.start(now + delay);
             osc.stop(now + delay + 0.3);
         });
-    } catch (e) {}
+    } catch (e) { }
 }
 /* ============================================================ */
 /* 12. SUGGESTIONS IA PERSONNALISÉES SELON LE CARNET ("POUR ANNE") */
@@ -8472,7 +8672,7 @@ async function saveSuggestedRecipeDirectly(item, btnEl) {
                 if (Array.isArray(foundPhotos) && foundPhotos.length > 0) {
                     autoImageUrl = isSafeHttpImageUrl(foundPhotos[0].fullUrl || foundPhotos[0].thumbUrl) || null;
                 }
-            } catch {}
+            } catch { }
         }
 
         const recipeData = {
@@ -8555,7 +8755,7 @@ function openSuggestedRecipeInForm(item) {
                     applyCoverPhotoFromUrl(photos[0].fullUrl, { replaceExistingCover: true, silent: true });
                 }
             })
-            .catch(() => {});
+            .catch(() => { });
     }
 }
 
