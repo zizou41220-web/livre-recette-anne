@@ -14,6 +14,7 @@ const GEMINI_PRIORITY_MODELS = [
   "gemini-3.5-flash",
   "gemini-3.1-flash-lite",
   "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
 ];
 
 const ALLOWED_IMAGE_MIMES = new Set([
@@ -557,8 +558,21 @@ async function callGeminiServer(
         break;
       }
 
+      // Plafonner chaque modèle à 12s max (sauf si budget global <= 12s) pour garder du temps pour un modèle de repli rapide
+      const perModelMs = Math.min(remainingMs, Math.max(8000, Math.min(12000, totalTimeoutMs - 3000)));
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), remainingMs);
+      const timer = setTimeout(() => controller.abort(), perModelMs);
+
+      // Désactiver le budget de réflexion interne sur les modèles 2.5 pour des réponses en ~1-2s (évite les 504)
+      const baseGenConfig = (payload.generationConfig && typeof payload.generationConfig === "object")
+        ? { ...(payload.generationConfig as Record<string, unknown>) }
+        : {};
+      if (model.startsWith("gemini-2.5-")) {
+        baseGenConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      const modelPayload = Object.keys(baseGenConfig).length > 0
+        ? { ...payload, generationConfig: baseGenConfig }
+        : payload;
 
       try {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -566,7 +580,7 @@ async function callGeminiServer(
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify(payload),
+          body: JSON.stringify(modelPayload),
         });
         clearTimeout(timer);
 
@@ -613,7 +627,8 @@ async function callGeminiServer(
         lastError = isAbort
           ? "Délai dépassé lors de la communication avec Gemini."
           : (err instanceof Error ? err.message : "Erreur réseau Gemini.");
-        if (isAbort) break;
+        // Continuer sur le modèle suivant s'il reste du budget global (ex: gemini-2.5-flash-lite)
+        if (isAbort && deadline - Date.now() <= 2000) break;
       }
     }
 
@@ -859,12 +874,15 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 4. Test de la clé Gemini serveur (budget global 10s < client 14s)
+  // 4. Test de la clé Gemini serveur (budget global 16s < client 20s)
   if (action === "gemini-test") {
     const result = await callGeminiServer(
       serverGeminiKey,
-      { contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }] },
-      10000
+      {
+        contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }],
+        generationConfig: { temperature: 0 },
+      },
+      16000
     );
     if (!result.ok) {
       return jsonResponse(
@@ -876,7 +894,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: true, model: result.model }, 200, corsHeaders);
   }
 
-  // 5. Extraction recette Web via Gemini (budget global 20s < client 25s, mode fidèle strict)
+  // 5. Extraction recette Web via Gemini (budget global 26s < client 32s, mode fidèle strict)
   if (action === "gemini-web") {
     const webUrl = String(body.webUrl || "").slice(0, 1000);
     const htmlSnippet = String(body.htmlSnippet || "").slice(0, 12000).trim();
@@ -941,7 +959,7 @@ Réponds STRICTEMENT avec un JSON valide (sans markdown ni texte autour) :
           response_mime_type: "application/json",
         },
       },
-      20000
+      26000
     );
 
     if (!result.ok || !result.text) {
@@ -976,7 +994,7 @@ Réponds STRICTEMENT avec un JSON valide (sans markdown ni texte autour) :
     }
   }
 
-  // 6. Déchiffrage manuscrit via Gemini Vision (max 6 pages, max 4 Mo cumulés, budget global 30s < client 35s)
+  // 6. Déchiffrage manuscrit via Gemini Vision (max 6 pages, max 4 Mo cumulés, budget global 36s < client 42s)
   if (action === "gemini-vision") {
     const imagesBase64 = Array.isArray(body.imagesBase64)
       ? body.imagesBase64.filter((item): item is string => typeof item === "string" && item.length > 0)
@@ -1066,7 +1084,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown ni texte autour) :
           response_mime_type: "application/json",
         },
       },
-      30000
+      36000
     );
 
     if (!result.ok || !result.text) {
@@ -1101,7 +1119,7 @@ Réponds STRICTEMENT en JSON valide (sans markdown ni texte autour) :
     }
   }
 
-  // 7. Suggestions de recettes personnalisées selon le carnet (budget global 23s < client 28s)
+  // 7. Suggestions de recettes personnalisées selon le carnet (budget global 26s < client 32s)
   if (action === "gemini-suggest") {
     const rawProfile = (body.profile && typeof body.profile === "object")
       ? (body.profile as Record<string, unknown>)
@@ -1185,7 +1203,7 @@ Réponds STRICTEMENT avec un JSON valide (aucun texte autour) :
           response_mime_type: "application/json",
         },
       },
-      23000
+      26000
     );
 
     if (!result.ok || !result.text) {

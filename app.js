@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=23', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=24', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -2036,15 +2036,32 @@ function setupAiSettings() {
     }
 }
 
-// Modèles Gemini par ordre de priorité (3.8-flash recommandé par Google)
+// Modèles Gemini par ordre de priorité (3.8-flash recommandé par Google, 2.5-flash-lite en repli ultra-rapide)
 const GEMINI_DEFAULT_MODELS = [
     'gemini-3.8-flash',
     'gemini-3.5-flash',
     'gemini-3.1-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite'
 ];
 
 let cachedGeminiModels = null;
+
+function buildGeminiGenConfig(model, baseConfig = {}) {
+    const config = { ...baseConfig };
+    // Désactiver le budget de réflexion interne sur les modèles 2.5 pour des réponses en ~1-2 s (évite les 504)
+    if (model && model.startsWith('gemini-2.5-')) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+    }
+    return config;
+}
+
+function shouldFallbackFromEdgeError(err, apiKey) {
+    if (!apiKey || !err) return false;
+    const status = typeof err.status === 'number' ? err.status : 0;
+    const code = err.code || '';
+    return code === 'TIMEOUT' || code === 'UNKNOWN_ACTION' || code === 'NETWORK_ERROR' || status === 504 || status === 502 || status === 503;
+}
 
 function promoteWorkingGeminiModel(model) {
     if (!model) return;
@@ -2103,9 +2120,19 @@ async function fetchAvailableGeminiModels(apiKey) {
 }
 
 async function testGeminiApiKey(apiKey) {
-    if (!apiKey && edgeProxyState.hasServerKey) {
-        const data = await callEdgeProxy({ action: 'gemini-test' }, 14000);
+    if (edgeProxyState.hasServerKey && !apiKey) {
+        const data = await callEdgeProxy({ action: 'gemini-test' }, 20000);
         return { success: true, model: data.model, via: 'edge' };
+    }
+
+    if (edgeProxyState.hasServerKey && apiKey) {
+        try {
+            const data = await callEdgeProxy({ action: 'gemini-test' }, 20000);
+            return { success: true, model: data.model, via: 'edge' };
+        } catch (err) {
+            if (!shouldFallbackFromEdgeError(err, apiKey)) throw err;
+            console.warn("Edge gemini-test timeout/indisponible, repli clé locale:", err.message);
+        }
     }
 
     if (!apiKey) {
@@ -2130,7 +2157,8 @@ async function testGeminiApiKey(apiKey) {
                     headers: { 'Content-Type': 'application/json' },
                     signal: controller.signal,
                     body: JSON.stringify({
-                        contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }]
+                        contents: [{ parts: [{ text: "Bonjour, réponds simplement avec le mot 'FONCTIONNE'." }] }],
+                        generationConfig: buildGeminiGenConfig(model, { temperature: 0 })
                     })
                 });
                 clearTimeout(timer);
@@ -2179,14 +2207,19 @@ async function testGeminiApiKey(apiKey) {
  */
 async function callGeminiVision(apiKey, imagesBase64) {
     if (edgeProxyState.hasServerKey) {
-        const data = await callEdgeProxy({ action: 'gemini-vision', imagesBase64 }, 35000);
-        if (data && data.recipe) {
-            if (data.recipe.found === false) {
-                const err = new Error(data.recipe.reason || "Aucun texte de recette lisible sur cette image.");
-                err.code = 'NO_RECIPE_FOUND';
-                throw err;
+        try {
+            const data = await callEdgeProxy({ action: 'gemini-vision', imagesBase64 }, 42000);
+            if (data && data.recipe) {
+                if (data.recipe.found === false) {
+                    const err = new Error(data.recipe.reason || "Aucun texte de recette lisible sur cette image.");
+                    err.code = 'NO_RECIPE_FOUND';
+                    throw err;
+                }
+                return data.recipe;
             }
-            return data.recipe;
+        } catch (err) {
+            if (!shouldFallbackFromEdgeError(err, apiKey)) throw err;
+            console.warn("Edge gemini-vision timeout/indisponible, repli clé locale:", err.message);
         }
     }
 
@@ -2251,10 +2284,10 @@ Réponds STRICTEMENT en JSON valide (sans markdown ni texte autour) :
                     signal: controller.signal,
                     body: JSON.stringify({
                         contents: [{ parts }],
-                        generationConfig: {
+                        generationConfig: buildGeminiGenConfig(model, {
                             temperature: 0,
                             response_mime_type: "application/json"
-                        }
+                        })
                     })
                 });
                 clearTimeout(timer);
@@ -2339,6 +2372,7 @@ function extractSchemaRecipeFromHtml(html, pageUrl) {
 
         // 1. Chercher récursivement dans toutes les balises JSON-LD (<script type="application/ld+json">)
         const jsonLdScripts = doc.querySelectorAll('script[type="application/ld+json"]');
+        let partialSchema = null;
         for (const script of jsonLdScripts) {
             try {
                 const data = JSON.parse(script.textContent);
@@ -2347,7 +2381,11 @@ function extractSchemaRecipeFromHtml(html, pageUrl) {
                     const type = item['@type'];
                     const isRecipe = type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe'));
                     if (isRecipe) {
-                        return parseSchemaRecipeObject(item, pageUrl, doc);
+                        const parsedSchema = parseSchemaRecipeObject(item, pageUrl, doc);
+                        if (parsedSchema.ingredients.length > 0 && parsedSchema.instructions.length > 0) {
+                            return parsedSchema;
+                        }
+                        if (!partialSchema) partialSchema = parsedSchema;
                     }
                 }
             } catch (e) {
@@ -2355,8 +2393,22 @@ function extractSchemaRecipeFromHtml(html, pageUrl) {
             }
         }
 
-        // 2. Fallback microdonnées ou extraction DOM basique
-        return extractRecipeFromDom(doc, pageUrl);
+        // 2. Fallback / fusion DOM (couvre les sites comme notretemps.com dont le JSON-LD est partiel)
+        const domRecipe = extractRecipeFromDom(doc, pageUrl);
+        if (partialSchema && domRecipe) {
+            return {
+                title: partialSchema.title || domRecipe.title,
+                type: partialSchema.type || domRecipe.type,
+                servings: partialSchema.servings || domRecipe.servings || null,
+                keywords: partialSchema.keywords && partialSchema.keywords.length > 0 ? partialSchema.keywords : domRecipe.keywords,
+                ingredients: partialSchema.ingredients.length > 0 ? partialSchema.ingredients : domRecipe.ingredients,
+                instructions: partialSchema.instructions.length > 0 ? partialSchema.instructions : domRecipe.instructions,
+                imageUrl: partialSchema.imageUrl || domRecipe.imageUrl,
+                source: (partialSchema.ingredients.length > 0 && partialSchema.instructions.length > 0) ? 'schema' : 'schema+dom',
+                _rawSchemaItem: partialSchema._rawSchemaItem
+            };
+        }
+        return domRecipe || partialSchema;
     } catch (err) {
         console.warn("Échec parsing DOM/Schema:", err);
         return null;
@@ -2464,24 +2516,113 @@ function parseSchemaRecipeObject(item, pageUrl, doc) {
 }
 
 function extractRecipeFromDom(doc, pageUrl) {
-    const title = doc.querySelector('h1')?.textContent?.trim() || doc.title?.replace(/[-|].*$/, '').trim() || "Recette Web";
+    const title = cleanHtmlEntities(
+        doc.querySelector('h1')?.textContent?.trim() ||
+        doc.title?.replace(/[-|].*$/, '').trim() ||
+        "Recette Web"
+    );
     const ogImage = doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || null;
 
-    // Chercher des éléments d'ingrédients courants
+    // 1. Sélecteurs CSS classiques
     const ingredientNodes = doc.querySelectorAll('.recipe-ingredients li, .ingredients li, [class*="ingredient"] li');
-    const ingredients = Array.from(ingredientNodes).map(n => n.textContent.trim()).filter(t => t.length > 2);
+    let ingredients = Array.from(ingredientNodes)
+        .map(n => cleanHtmlEntities(n.textContent || ''))
+        .filter(t => t.length > 1);
 
     const stepNodes = doc.querySelectorAll('.recipe-steps li, .steps li, .instructions li, [class*="instruction"] li, [class*="step"] p');
-    const instructions = Array.from(stepNodes).map(n => n.textContent.trim()).filter(t => t.length > 5);
+    let instructions = Array.from(stepNodes)
+        .map(n => cleanHtmlEntities(n.textContent || ''))
+        .filter(t => t.length > 5);
+
+    // 2. Extraction sémantique par titres <h2>/<h3>/<h4> ("Ingrédients", "Préparation", etc.)
+    const contentRoot = doc.querySelector('.content-article, article, main, [itemtype*="Recipe" i]') || doc.body;
+    if (contentRoot && (ingredients.length === 0 || instructions.length === 0)) {
+        const collectSectionNodes = (heading, mode) => {
+            const level = parseInt((heading.tagName || 'H2').slice(1), 10) || 2;
+            const collected = [];
+            let sibling = heading.nextElementSibling;
+            let guard = 0;
+
+            while (sibling && guard < 25) {
+                guard++;
+                const tag = (sibling.tagName || '').toUpperCase();
+                if (/^H[1-6]$/.test(tag)) {
+                    const sibLevel = parseInt(tag.slice(1), 10) || 2;
+                    if (sibLevel <= level) break;
+                }
+                if (tag === 'SECTION' || tag === 'FOOTER' || tag === 'ASIDE' || tag === 'NAV') break;
+
+                const cls = String(sibling.className || '').toLowerCase();
+                const isNoise = /\b(ads?|pub|embed|video|dailymotion|youtube|newsletter|share|social|comment|related|sidebar|author)\b/.test(cls);
+                if (!isNoise) {
+                    if (mode === 'ingredients') {
+                        const listItems = sibling.tagName === 'LI' ? [sibling] : Array.from(sibling.querySelectorAll('li'));
+                        for (const li of listItems) {
+                            const txt = cleanHtmlEntities(li.textContent || '');
+                            if (txt.length > 1 && txt.length < 220) collected.push(txt);
+                        }
+                    } else {
+                        const olItems = Array.from(sibling.querySelectorAll('ol > li'));
+                        const liItems = olItems.length > 0 ? olItems : (sibling.tagName === 'LI' ? [sibling] : Array.from(sibling.querySelectorAll('li')));
+                        if (liItems.length > 0) {
+                            for (const li of liItems) {
+                                const txt = cleanHtmlEntities(li.textContent || '');
+                                if (txt.length > 5) collected.push(txt);
+                            }
+                        } else if (tag === 'P' || sibling.querySelector('p')) {
+                            const pItems = tag === 'P' ? [sibling] : Array.from(sibling.querySelectorAll('p'));
+                            for (const p of pItems) {
+                                const txt = cleanHtmlEntities(p.textContent || '');
+                                if (txt.length > 15 && !/publicit[ée]|cookies?|abonne/i.test(txt)) collected.push(txt);
+                            }
+                        }
+                    }
+                }
+                sibling = sibling.nextElementSibling;
+            }
+            return collected;
+        };
+
+        const headings = Array.from(contentRoot.querySelectorAll('h2, h3, h4'));
+        for (const h of headings) {
+            const hText = cleanHtmlEntities(h.textContent || '');
+            if (ingredients.length === 0 && /ingr[ée]dients?/i.test(hText) && hText.length < 60) {
+                const foundIngs = collectSectionNodes(h, 'ingredients');
+                if (foundIngs.length >= 2) ingredients = foundIngs;
+            } else if (instructions.length === 0 && /pr[ée]paration|[ée]tapes?|instructions?|r[ée]alisation/i.test(hText) && hText.length < 60) {
+                const foundSteps = collectSectionNodes(h, 'instructions');
+                if (foundSteps.length >= 1) instructions = foundSteps;
+            }
+        }
+    }
 
     if (ingredients.length === 0 && instructions.length === 0) {
         return null;
     }
 
+    // 3. Détection prudente du nombre de personnes dans l'en-tête de l'article
+    let servings = null;
+    const headerSample = cleanHtmlEntities((contentRoot?.textContent || '').slice(0, 1200));
+    const servingsMatch = headerSample.match(/\bpour\s+(\d{1,2})\s*(?:personnes?|pers\.?|parts?|portions?)\b/i);
+    if (servingsMatch) {
+        const parsedNum = parseInt(servingsMatch[1], 10);
+        if (parsedNum >= 1 && parsedNum <= 50) servings = parsedNum;
+    }
+
+    // 4. Catégorie simple d'après le titre
+    let type = 'plat';
+    if (/dessert|g[aâ]teau|tarte|chocolat|biscuit|cr[èe]me|flan|cr[êe]pe|muffin|p[âa]tisserie/i.test(title)) {
+        type = 'dessert';
+    } else if (/entr[ée]e|salade|soupe|velout[ée]|ap[ée]ritif|ap[ée]ro/i.test(title)) {
+        type = 'entree';
+    } else if (/boisson|cocktail|jus|smoothie/i.test(title)) {
+        type = 'boisson';
+    }
+
     return {
-        title: cleanHtmlEntities(title),
-        type: 'plat',
-        servings: null,
+        title,
+        type,
+        servings,
         keywords: ['recette web'],
         ingredients,
         instructions,
@@ -3438,19 +3579,24 @@ async function callGeminiWebRecipeExtraction(apiKey, webUrl, htmlSnippet = "", t
     }
 
     if (edgeProxyState.hasServerKey) {
-        const data = await callEdgeProxy({
-            action: 'gemini-web',
-            webUrl,
-            htmlSnippet: cleanSnippet,
-            targetPortions
-        }, 25000);
-        if (data && data.recipe) {
-            if (data.recipe.found === false) {
-                const err = new Error(data.recipe.reason || "Recette absente ou bloquée dans le contenu reçu.");
-                err.code = 'NO_RECIPE_FOUND';
-                throw err;
+        try {
+            const data = await callEdgeProxy({
+                action: 'gemini-web',
+                webUrl,
+                htmlSnippet: cleanSnippet,
+                targetPortions
+            }, 32000);
+            if (data && data.recipe) {
+                if (data.recipe.found === false) {
+                    const err = new Error(data.recipe.reason || "Recette absente ou bloquée dans le contenu reçu.");
+                    err.code = 'NO_RECIPE_FOUND';
+                    throw err;
+                }
+                return data.recipe;
             }
-            return data.recipe;
+        } catch (err) {
+            if (!shouldFallbackFromEdgeError(err, apiKey)) throw err;
+            console.warn("Edge gemini-web timeout/indisponible, repli clé locale:", err.message);
         }
     }
 
@@ -3512,10 +3658,10 @@ Réponds STRICTEMENT avec un JSON valide (sans markdown ni texte autour) :
                     signal: controller.signal,
                     body: JSON.stringify({
                         contents: [{ parts: [{ text: promptText }] }],
-                        generationConfig: {
+                        generationConfig: buildGeminiGenConfig(model, {
                             temperature: 0,
                             response_mime_type: "application/json"
-                        }
+                        })
                     })
                 });
                 clearTimeout(timer);
@@ -7179,21 +7325,21 @@ async function callGeminiSuggestions(apiKey, profile, cravingText = '') {
                 action: 'gemini-suggest',
                 profile,
                 craving: cravingText
-            }, 28000);
+            }, 32000);
             if (data && Array.isArray(data.suggestions)) {
                 return data.suggestions;
             }
         } catch (err) {
-            if (err && err.code === 'UNKNOWN_ACTION') {
-                if (!apiKey) {
+            if (!shouldFallbackFromEdgeError(err, apiKey)) {
+                if (err && err.code === 'UNKNOWN_ACTION' && !apiKey) {
                     const outdatedErr = new Error("Action gemini-suggest absente de l'Edge Function Supabase.");
                     outdatedErr.code = 'EDGE_OUTDATED';
                     outdatedErr.status = 501;
                     throw outdatedErr;
                 }
-            } else {
                 throw err;
             }
+            console.warn("Edge gemini-suggest timeout/indisponible, repli clé locale:", err.message);
         }
     }
 
@@ -7223,10 +7369,10 @@ async function callGeminiSuggestions(apiKey, profile, cravingText = '') {
                     signal: controller.signal,
                     body: JSON.stringify({
                         contents: [{ parts: [{ text: promptText }] }],
-                        generationConfig: {
+                        generationConfig: buildGeminiGenConfig(model, {
                             temperature: 0.7,
                             response_mime_type: "application/json"
-                        }
+                        })
                     })
                 });
                 clearTimeout(timer);
