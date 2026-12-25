@@ -57,9 +57,10 @@ livre-recette-anne/
 
 ### 3.2. Base de Données, Edge Function & Stockage Cloud (Supabase)
 * **Client :** Supabase JS SDK v2 via CDN.
-* **Edge Function sécurisée (`supabase/functions/recipe-proxy/index.ts`) :**
+* **Edge Function sécurisée (`supabase/functions/recipe-proxy/index.ts`, déployée sous le nom `bright-responder`) :**
+  * **Important Supabase :** sur le projet partagé `iwtuwtvgrocmxfkmidlk`, la fonction Edge dédiée à cette application est nommée **`bright-responder`**. Ne jamais modifier ni supprimer les autres Edge Functions du projet (ex. `smart-endpoint`, `smooth-service`), qui servent à d'autres applications.
   * Proxy HTTP + IA côté serveur (Deno) interrogé via `callEdgeProxy()` / `checkEdgeProxyHealth()`.
-  * Protège la clé `GEMINI_API_KEY` côté serveur (actions `health`, `gemini-test`, `gemini-web`, `gemini-vision`) et télécharge les pages web/images sans CORS (`fetch-url`, `fetch-image` avec protection SSRF `isSafePublicUrl()`).
+  * Protège la clé `GEMINI_API_KEY` côté serveur (actions `health`, `gemini-test`, `gemini-web`, `gemini-vision`, `gemini-suggest`) et télécharge les pages web/images sans CORS (`fetch-url`, `fetch-image` avec protection SSRF `isSafePublicUrl()`).
   * Si l'Edge Function n'est pas encore déployée ou sans secret, bascule automatiquement sur le mode client rétro-compatible (proxys CORS parallélisés via `raceFirstSuccess()` + clé locale).
 * **Table principale :** `recipes`
   * Colonnes : `id`, `title`, `type` (`entree`, `plat`, `dessert`, `boisson`), `keywords` (tableau), `content` (texte contenant ingrédients et préparation), `url`, `image_url` (URL string unique ou tableau JSON d'URLs en multi-pages), `created_at`.

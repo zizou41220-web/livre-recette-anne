@@ -7,7 +7,7 @@
 
 const SUPABASE_URL = 'https://iwtuwtvgrocmxfkmidlk.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Iml3dHV3dHZncm9jbXhma21pZGxrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgzNTM5NzUsImV4cCI6MjA5MzkyOTk3NX0.ISCfQxrD4dAnygL-teYon-KoJWrzDuTEHFZpe9tslmY';
-const EDGE_PROXY_URL = `${SUPABASE_URL}/functions/v1/recipe-proxy`;
+const EDGE_PROXY_URL = `${SUPABASE_URL}/functions/v1/bright-responder`;
 
 let edgeProxyState = {
     checked: false,
@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=21', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=22', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -398,7 +398,7 @@ function classifyAppError(err, context = 'general') {
         return {
             code: 'EDGE_OUTDATED',
             title: 'Mise à jour de la fonction Supabase requise',
-            message: 'Votre fonction serveur Supabase (recipe-proxy) utilise une ancienne version. Mettez-la à jour avec supabase/functions/recipe-proxy/index.ts ou configurez une clé Gemini locale.',
+            message: 'Votre fonction serveur Supabase (bright-responder) utilise une ancienne version. Mettez-la à jour avec supabase/functions/recipe-proxy/index.ts ou configurez une clé Gemini locale.',
             retryable: false,
             actionType: 'open-ai-settings',
             actionLabel: 'Ouvrir les réglages IA'
@@ -1887,7 +1887,7 @@ function updateAiKeyStatusUI() {
                 <i class="fa-solid fa-key"></i>
                 <div>
                     <strong>Mode Clé Navigateur (Repli local)</strong>
-                    <p>Pour sécuriser la clé côté serveur et accélérer les imports web, déployez la fonction <code>recipe-proxy</code> décrite dans <code>supabase/README.md</code>.</p>
+                    <p>Pour sécuriser la clé côté serveur et accélérer les imports web, déployez la fonction <code>bright-responder</code> décrite dans <code>supabase/README.md</code>.</p>
                 </div>`;
         }
     }
