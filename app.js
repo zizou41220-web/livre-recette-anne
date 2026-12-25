@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=22', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=23', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -56,8 +56,15 @@ if ('serviceWorker' in navigator) {
 let deferredInstallPrompt = null;
 let currentRecipes = [];
 let editingRecipeId = null;
-let currentRecipeImages = []; // Images existantes en édition (tableau d'URLs)
+let currentRecipeImages = []; // Images existantes en édition (URLs ou Blobs remplacés/réordonnés)
 let pendingImageBlobs = [];   // Blobs des pages prêtes à être envoyées à Supabase
+let urlCandidateImages = [];      // Photos candidates extraites d'une page web (import URL)
+let urlCandidateSourceUrl = '';   // URL source correspondant au cache urlCandidateImages
+let selectedUrlCoverImage = null; // URL sélectionnée comme photo de couverture
+let photoReplaceTarget = null;    // { source: 'existing' | 'pending', index: number } pour #replaceSinglePhotoInput
+let photoSearchRequestToken = 0;  // Anti-race condition pour la recherche photo en ligne
+let coverPhotoApplyToken = 0;     // Anti-race condition pour le téléchargement asynchrone de couverture
+let formSessionToken = 0;         // Identifiant de session du formulaire pour annuler les tâches en arrière-plan
 let scanFilterOnly = false;
 let favFilterOnly = false;    // Filtre favoris
 let favoriteRecipeIds = new Set();
@@ -810,6 +817,15 @@ function closeRecipeModal() {
     const recipeModal = document.getElementById('recipeModal');
     if (recipeModal) recipeModal.classList.add('hidden');
     editingRecipeId = null;
+    formSessionToken++;
+    photoSearchRequestToken++;
+    coverPhotoApplyToken++;
+    urlCandidateImages = [];
+    urlCandidateSourceUrl = '';
+    selectedUrlCoverImage = null;
+    photoReplaceTarget = null;
+    hideUrlPhotoPickerBanner();
+    clearPhotoSearchPanel();
     formPreviewObjectUrls.forEach(u => URL.revokeObjectURL(u));
     formPreviewObjectUrls = [];
     syncBodyModalLock();
@@ -2442,7 +2458,8 @@ function parseSchemaRecipeObject(item, pageUrl, doc) {
         ingredients,
         instructions,
         imageUrl: imageUrl ? makeAbsoluteUrl(imageUrl, pageUrl) : null,
-        source: 'schema'
+        source: 'schema',
+        _rawSchemaItem: item
     };
 }
 
@@ -2531,6 +2548,803 @@ function makeAbsoluteUrl(relUrl, baseUrl) {
         return new URL(relUrl, baseUrl).href;
     } catch {
         return relUrl;
+    }
+}
+
+/* ============================================================ */
+/* 4b. EXTRACTION MULTI-PHOTOS, RECHERCHE EN LIGNE & COUVERTURE */
+/* ============================================================ */
+const EXCLUDED_PAGE_IMAGE_RE = /(?:^|[\/._-])(logo|avatar|icon|icone|favicon|sprite|pixel|spacer|blank|placeholder|spinner|loader|loading|badge|btn|button|banner|ads?|advert|pub|promo|partner|sponsor|social|facebook|twitter|pinterest|instagram|youtube|tiktok|whatsapp|author|auteur|profile|profil|gravatar|emoji|smiley|star|rating|arrow|chevron|close|search|menu|cart|flag|drapeau|1x1)(?:$|[\/._-])/i;
+const BAD_WIKIMEDIA_NAME_RE = /(?:^|[\s\/._-])(logo|map|carte|flag|drapeau|portrait|blason|coat_of_arms|coat-of-arms|diagram|diagramme|icon|icone|plan|signature|stamp|timbre|armoiries|emblem|embleme|seal|sceau|chart|graph|schema|silhouette|avatar|wikibooks|wikipedia|wikimedia|commons-logo)(?:$|[\s\/._-])/i;
+const CULINARY_PHOTO_STOPWORDS = new Set([
+    'la', 'le', 'les', 'l', 'de', 'du', 'des', 'd', 'aux', 'a', 'et', 'au', 'en', 'un', 'une',
+    'sur', 'avec', 'sans', 'pour', 'par', 'dans', 'mon', 'ma', 'mes', 'son', 'sa', 'ses', 'nos', 'notre',
+    'recette', 'recettes', 'meilleure', 'meilleur', 'meilleurs', 'meilleures', 'facile', 'faciles',
+    'rapide', 'rapides', 'simple', 'simples', 'fondant', 'fondante', 'fondants', 'fondantes',
+    'revisitee', 'revisite', 'cremeuse', 'cremeux', 'maison', 'grand-mere', 'grand', 'mere', 'maman',
+    'anne', 'traditionnel', 'traditionnelle', 'authentique', 'delicieux', 'delicieuse', 'gourmand',
+    'gourmande', 'express', 'parfait', 'parfaite', 'inratable', 'leger', 'legere', 'healthy',
+    'facon', 'style', 'cookeo', 'thermomix', 'airfryer', 'four', 'poele', 'cocotte', 'idee', 'ia',
+    'personnes', 'pers', 'parts', 'plat', 'entree', 'dessert', 'boisson', 'veritable', 'vraie', 'vrai',
+    'super', 'ultra', 'tres', 'bien', 'bon', 'bonne', 'petit', 'petite', 'petits', 'petites',
+    'frais', 'fraiche', 'chaud', 'chaude', 'froid', 'froide', 'dore', 'doree', 'croustillant', 'croustillante'
+]);
+
+function getCanonicalImageKey(url) {
+    if (!url || typeof url !== 'string') return '';
+    try {
+        const parsed = new URL(url);
+        const cleanPath = parsed.pathname
+            .replace(/-\d{2,4}x\d{2,4}(?=\.[a-z0-9]+$)/i, '')
+            .replace(/\/thumb\/(.+?)\/\d+px-[^\/]+$/i, '/$1')
+            .toLowerCase();
+        return `${parsed.hostname.toLowerCase()}${cleanPath}`;
+    } catch {
+        return url
+            .toLowerCase()
+            .replace(/-\d{2,4}x\d{2,4}(?=\.[a-z0-9]+(?:\?|$))/i, '')
+            .split('?')[0];
+    }
+}
+
+function getWordPressImageDimensionsFromUrl(url) {
+    if (!url || typeof url !== 'string') return null;
+    const match = url.match(/-(\d{2,4})x(\d{2,4})\.(?:jpe?g|png|webp|avif)(?:[?#]|$)/i);
+    if (!match) return null;
+    const width = parseInt(match[1], 10);
+    const height = parseInt(match[2], 10);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+    return { width, height };
+}
+
+function isSafeHttpImageUrl(url) {
+    const safe = normalizeSafeImageUrl(url);
+    return safe && /^https?:\/\//i.test(safe) ? safe : '';
+}
+
+function isExcludedPageImageUrl(url) {
+    const safe = isSafeHttpImageUrl(url);
+    if (!safe) return true;
+    const lower = safe.toLowerCase();
+    if (/^data:/i.test(lower)) return true;
+    if (/\.(?:svg|gif|ico|pdf|bmp)(?:[?#]|$)/i.test(lower)) return true;
+    let decodedPath = lower;
+    try {
+        const u = new URL(safe);
+        decodedPath = decodeURIComponent(u.pathname + ' ' + u.search).toLowerCase();
+    } catch {}
+    if (EXCLUDED_PAGE_IMAGE_RE.test(decodedPath)) return true;
+    return false;
+}
+
+function extractSchemaImageUrls(schemaItem, pageUrl) {
+    const results = [];
+    if (!schemaItem || !schemaItem.image) return results;
+
+    const pushCandidate = (entry) => {
+        if (!entry) return;
+        if (typeof entry === 'string') {
+            const abs = makeAbsoluteUrl(entry.trim(), pageUrl);
+            if (abs) results.push(abs);
+        } else if (Array.isArray(entry)) {
+            entry.forEach(pushCandidate);
+        } else if (typeof entry === 'object') {
+            const urlVal = entry.url || entry.contentUrl || entry['@id'];
+            if (typeof urlVal === 'string' && urlVal.trim()) {
+                const abs = makeAbsoluteUrl(urlVal.trim(), pageUrl);
+                if (abs) results.push(abs);
+            }
+        }
+    };
+
+    pushCandidate(schemaItem.image);
+    return results;
+}
+
+function parseBestSrcsetUrl(srcset) {
+    if (!srcset || typeof srcset !== 'string') return '';
+    let bestUrl = '';
+    let bestScore = -1;
+    srcset.split(',').forEach(part => {
+        const tokens = part.trim().split(/\s+/);
+        if (!tokens[0]) return;
+        const candidateUrl = tokens[0];
+        let score = 0;
+        if (tokens[1]) {
+            const wMatch = tokens[1].match(/^(\d+)w$/i);
+            const xMatch = tokens[1].match(/^(\d+(?:\.\d+)?)x$/i);
+            if (wMatch) score = parseInt(wMatch[1], 10);
+            else if (xMatch) score = Math.round(parseFloat(xMatch[1]) * 500);
+        }
+        if (score >= bestScore) {
+            bestScore = score;
+            bestUrl = candidateUrl;
+        }
+    });
+    return bestUrl;
+}
+
+/**
+ * Collecte jusqu'à 8 URLs d'images uniques et sûres depuis le HTML d'une page recette :
+ * 1) Toutes les images de schemaItem.image (string, tableau, objets { url })
+ * 2) <meta property="og:image"> et <meta name="twitter:image">
+ * 3) Les <img> significatives dans main / article / contenu (src, data-src, data-lazy-src)
+ *    en excluant logos/avatars/icônes/sprites/pubs/SVG/base64/petites dimensions et en dédoublonnant WordPress -WxH.
+ */
+function extractCandidateImagesFromHtml(html, pageUrl, schemaItem = null) {
+    if (!html || typeof html !== 'string') return [];
+
+    const orderedEntries = []; // [{ url, key, wpArea, isOriginal }]
+    const indexByKey = new Map();
+
+    const addCandidate = (rawUrl, { strictSize = false } = {}) => {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        const trimmed = rawUrl.trim();
+        if (!trimmed || /^data:/i.test(trimmed)) return;
+        const absUrl = makeAbsoluteUrl(trimmed, pageUrl);
+        const safeUrl = isSafeHttpImageUrl(absUrl);
+        if (!safeUrl) return;
+        if (isExcludedPageImageUrl(safeUrl)) return;
+
+        const wpDims = getWordPressImageDimensionsFromUrl(safeUrl);
+        if (strictSize && wpDims && (wpDims.width < 180 || wpDims.height < 140)) {
+            return;
+        }
+
+        const key = getCanonicalImageKey(safeUrl);
+        if (!key) return;
+
+        const isOriginal = !wpDims;
+        const wpArea = wpDims ? (wpDims.width * wpDims.height) : Number.MAX_SAFE_INTEGER;
+
+        if (indexByKey.has(key)) {
+            // Remplacer une variante WordPress miniature par l'original ou une variante plus grande
+            const existingIdx = indexByKey.get(key);
+            const existing = orderedEntries[existingIdx];
+            if ((isOriginal && !existing.isOriginal) || wpArea > existing.wpArea) {
+                orderedEntries[existingIdx] = { url: safeUrl, key, wpArea, isOriginal };
+            }
+            return;
+        }
+
+        if (orderedEntries.length >= 8) return;
+        indexByKey.set(key, orderedEntries.length);
+        orderedEntries.push({ url: safeUrl, key, wpArea, isOriginal });
+    };
+
+    try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+
+        // 1. Images Schema.org Recipe (fournies ou trouvées dans JSON-LD)
+        if (schemaItem) {
+            extractSchemaImageUrls(schemaItem, pageUrl).forEach(u => addCandidate(u, { strictSize: false }));
+        } else {
+            const jsonLdScripts = doc.querySelectorAll('script[type="application/ld+json"]');
+            for (const script of jsonLdScripts) {
+                try {
+                    const data = JSON.parse(script.textContent);
+                    const nodes = collectJsonLdNodes(data);
+                    for (const node of nodes) {
+                        const type = node['@type'];
+                        const isRecipe = type === 'Recipe' || (Array.isArray(type) && type.includes('Recipe'));
+                        if (isRecipe) {
+                            extractSchemaImageUrls(node, pageUrl).forEach(u => addCandidate(u, { strictSize: false }));
+                        }
+                    }
+                } catch {}
+            }
+        }
+
+        // 2. Meta OpenGraph et Twitter
+        const metaSelectors = [
+            'meta[property="og:image"]',
+            'meta[property="og:image:secure_url"]',
+            'meta[name="twitter:image"]',
+            'meta[name="twitter:image:src"]'
+        ];
+        metaSelectors.forEach(sel => {
+            doc.querySelectorAll(sel).forEach(metaEl => {
+                const content = metaEl.getAttribute('content');
+                if (content) addCandidate(content, { strictSize: false });
+            });
+        });
+
+        // 3. Images significatives dans le contenu principal (main / article / recette / corps)
+        const contentContainers = [];
+        const preferredSelectors = [
+            '[itemtype*="Recipe" i]',
+            'main',
+            'article',
+            '[class*="recipe" i]',
+            '[class*="entry-content" i]',
+            '[class*="post-content" i]'
+        ];
+        preferredSelectors.forEach(sel => {
+            doc.querySelectorAll(sel).forEach(el => {
+                if (!contentContainers.includes(el)) contentContainers.push(el);
+            });
+        });
+        if (contentContainers.length === 0 && doc.body) {
+            contentContainers.push(doc.body);
+        }
+
+        const seenImgEls = new Set();
+        const parseNumericAttr = (imgEl, attr) => {
+            const rawAttr = imgEl.getAttribute(attr);
+            if (rawAttr && /^\d+(?:\.\d+)?(?:px)?$/i.test(rawAttr.trim())) {
+                return parseFloat(rawAttr);
+            }
+            const styleVal = imgEl.getAttribute('style') || '';
+            const styleMatch = styleVal.match(new RegExp(`${attr}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`, 'i'));
+            if (styleMatch) return parseFloat(styleMatch[1]);
+            return null;
+        };
+
+        for (const container of contentContainers) {
+            if (orderedEntries.length >= 8) break;
+            const imgs = container.querySelectorAll('img');
+            for (const imgEl of imgs) {
+                if (orderedEntries.length >= 8) break;
+                if (seenImgEls.has(imgEl)) continue;
+                seenImgEls.add(imgEl);
+
+                // Exclure header / footer / nav / commentaires / auteur / pubs
+                if (imgEl.closest('header, footer, nav, [class*="comment" i], [class*="author" i], [class*="avatar" i], [class*="social" i], [class*="share" i], [class*="advert" i], [class*="sponsor" i]')) {
+                    continue;
+                }
+
+                const metaTokens = `${imgEl.className || ''} ${imgEl.id || ''} ${imgEl.getAttribute('alt') || ''}`;
+                if (EXCLUDED_PAGE_IMAGE_RE.test(metaTokens)) continue;
+
+                const attrWidth = parseNumericAttr(imgEl, 'width');
+                const attrHeight = parseNumericAttr(imgEl, 'height');
+                if ((attrWidth !== null && attrWidth < 180) || (attrHeight !== null && attrHeight < 140)) {
+                    continue;
+                }
+
+                const rawCandidates = [
+                    imgEl.getAttribute('data-lazy-src'),
+                    imgEl.getAttribute('data-src'),
+                    imgEl.getAttribute('data-original'),
+                    parseBestSrcsetUrl(imgEl.getAttribute('data-srcset') || imgEl.getAttribute('srcset')),
+                    imgEl.getAttribute('src')
+                ];
+                const chosenSrc = rawCandidates.find(c => c && c.trim() && !/^data:/i.test(c.trim()));
+                if (chosenSrc) {
+                    addCandidate(chosenSrc, { strictSize: true });
+                }
+            }
+        }
+    } catch (err) {
+        console.warn("Erreur extraction images candidates HTML:", err);
+    }
+
+    return orderedEntries.slice(0, 8).map(e => e.url);
+}
+
+/**
+ * Nettoie un titre culinaire français pour maximiser la pertinence Wikipédia / Wikimedia Commons
+ */
+function cleanCulinaryPhotoQuery(rawText, keywords = []) {
+    const cleanedBase = String(rawText || '')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/[’']/g, "'")
+        .replace(/\b[ldjctnsm]'/gi, ' ')
+        .replace(/[^\p{L}\s-]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const words = cleanedBase
+        .split(/\s+/)
+        .map(w => w.replace(/^-+|-+$/g, ''))
+        .filter(w => {
+            if (!w || w.length < 3) return false;
+            const norm = normalizeSuggestionToken(w);
+            return norm.length >= 3 && !CULINARY_PHOTO_STOPWORDS.has(norm);
+        });
+
+    const uniqueWords = [];
+    const seenNorm = new Set();
+    words.forEach(w => {
+        const norm = normalizeSuggestionToken(w);
+        if (!seenNorm.has(norm)) {
+            seenNorm.add(norm);
+            uniqueWords.push(w);
+        }
+    });
+
+    const primaryQuery = uniqueWords.slice(0, 5).join(' ') || cleanedBase;
+    const fallbackQuery = uniqueWords.length >= 2 ? uniqueWords.slice(0, 2).join(' ') : '';
+
+    let secondaryFallback = '';
+    if (uniqueWords.length >= 1 && uniqueWords[0].length >= 4) {
+        secondaryFallback = uniqueWords[0];
+    } else if (Array.isArray(keywords)) {
+        const cleanKw = keywords
+            .map(k => String(k || '').trim())
+            .find(k => k.length >= 4 && !CULINARY_PHOTO_STOPWORDS.has(normalizeSuggestionToken(k)) && !TECHNICAL_KEYWORD_STOPWORDS.has(normalizeSuggestionToken(k)));
+        if (cleanKw) secondaryFallback = cleanKw;
+    }
+
+    return { primaryQuery, fallbackQuery, secondaryFallback };
+}
+
+function isBadWikimediaPhotoName(nameOrUrl) {
+    if (!nameOrUrl) return true;
+    let decoded = String(nameOrUrl);
+    try {
+        decoded = decodeURIComponent(decoded);
+    } catch {}
+    return BAD_WIKIMEDIA_NAME_RE.test(decoded);
+}
+
+function isAllowedRasterPhotoUrl(url) {
+    const safe = isSafeHttpImageUrl(url);
+    if (!safe) return false;
+    // Rejeter SVG, GIF, PDF, TIFF, DjVu même rendus en miniature (.svg.png, .pdf.jpg)
+    if (/\.(?:svg|gif|pdf|djvu|tif|tiff|ogg|ogv|webm)(?:\.|[?#]|$)/i.test(safe)) return false;
+    return /\.(?:jpe?g|png|webp)(?:[?#]|$)/i.test(safe);
+}
+
+/**
+ * Exécute une passe parallèle Wikipédia FR + Wikimedia Commons avec timeout strict AbortController
+ */
+async function fetchWikimediaPhotoSearchOnce(query, timeoutMs = 3500) {
+    if (!query || !query.trim() || timeoutMs < 400) return [];
+
+    const wikiUrl = `https://fr.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=5&prop=pageimages&piprop=thumbnail|original&pithumbsize=900&format=json&origin=*`;
+    const commonsUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=900&format=json&origin=*`;
+
+    const fetchJsonWithTimeout = async (url) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetch(url, { signal: controller.signal });
+            if (!res.ok) return null;
+            return await res.json();
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const [wikiData, commonsData] = await Promise.all([
+        fetchJsonWithTimeout(wikiUrl),
+        fetchJsonWithTimeout(commonsUrl)
+    ]);
+
+    const results = [];
+    const seenKeys = new Set();
+
+    const pushPhoto = (thumbUrl, fullUrl, title, source) => {
+        const safeThumb = isSafeHttpImageUrl(thumbUrl);
+        const safeFull = isSafeHttpImageUrl(fullUrl || thumbUrl);
+        if (!safeThumb || !safeFull) return;
+        const key = getCanonicalImageKey(safeFull) || getCanonicalImageKey(safeThumb);
+        if (!key || seenKeys.has(key)) return;
+        seenKeys.add(key);
+        results.push({
+            thumbUrl: safeThumb,
+            fullUrl: safeFull,
+            title: String(title || '').replace(/^Fichier:|^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim() || query,
+            source
+        });
+    };
+
+    // 1. Priorité aux photos d'articles Wikipédia FR (souvent la photo emblématique du plat)
+    const wikiPages = wikiData?.query?.pages ? Object.values(wikiData.query.pages) : [];
+    wikiPages.sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const page of wikiPages) {
+        const thumb = page?.thumbnail;
+        const orig = page?.original;
+        const thumbSrc = thumb?.source || '';
+        const origSrc = orig?.source || '';
+        const candidateCheckUrl = origSrc || thumbSrc;
+        if (!candidateCheckUrl) continue;
+        if (!isAllowedRasterPhotoUrl(candidateCheckUrl)) continue;
+        if (thumbSrc && !isAllowedRasterPhotoUrl(thumbSrc)) continue;
+
+        const maxWidth = Math.max(Number(orig?.width || 0), Number(thumb?.width || 0));
+        if (maxWidth < 350) continue;
+
+        const w = Number(thumb?.width || orig?.width || 0);
+        const h = Number(thumb?.height || orig?.height || 0);
+        if (w > 0 && h > 0 && (w / h > 4 || h / w > 4)) continue;
+
+        if (isBadWikimediaPhotoName(page.title) || isBadWikimediaPhotoName(candidateCheckUrl)) continue;
+
+        // Utiliser le thumb 900px comme fullUrl si l'original dépasse 1800px pour rester rapide sur mobile
+        const chosenFull = (origSrc && Number(orig?.width || 0) <= 1800) ? origSrc : (thumbSrc || origSrc);
+        pushPhoto(thumbSrc || origSrc, chosenFull, page.title, 'Wikipédia');
+    }
+
+    // 2. Photos Wikimedia Commons (espace Fichier)
+    const commonsPages = commonsData?.query?.pages ? Object.values(commonsData.query.pages) : [];
+    commonsPages.sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const page of commonsPages) {
+        const info = Array.isArray(page?.imageinfo) ? page.imageinfo[0] : null;
+        if (!info) continue;
+        const mime = String(info.mime || '').toLowerCase();
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) continue;
+
+        const width = Number(info.width || 0);
+        const height = Number(info.height || 0);
+        if (width < 350) continue;
+        if (height > 0 && (width / height > 4 || height / width > 4)) continue;
+
+        const thumbSrc = info.thumburl || info.url || '';
+        const origSrc = info.url || info.thumburl || '';
+        if (!isAllowedRasterPhotoUrl(origSrc)) continue;
+        if (isBadWikimediaPhotoName(page.title) || isBadWikimediaPhotoName(origSrc)) continue;
+
+        const chosenFull = (width > 1800 || Number(info.size || 0) > 2500000) && info.thumburl
+            ? info.thumburl
+            : origSrc;
+        pushPhoto(thumbSrc, chosenFull, page.title, 'Wikimedia');
+    }
+
+    return results.slice(0, 6);
+}
+
+/**
+ * Recherche gratuite de photos de plats sur Wikipédia FR & Wikimedia Commons (CORS natif, 0 clé API)
+ * Retourne jusqu'à 6 objets { thumbUrl, fullUrl, title, source }
+ */
+async function searchRecipePhotosOnline(queryOrTitle, type = '', keywords = [], timeoutMs = 4500) {
+    const cleanText = String(queryOrTitle || '').trim();
+    if (!cleanText && (!Array.isArray(keywords) || keywords.length === 0)) return [];
+
+    const deadline = Date.now() + Math.max(1000, timeoutMs);
+    const { primaryQuery, fallbackQuery, secondaryFallback } = cleanCulinaryPhotoQuery(cleanText, keywords);
+
+    if (!primaryQuery) return [];
+
+    let results = await fetchWikimediaPhotoSearchOnce(primaryQuery, Math.min(timeoutMs, deadline - Date.now()));
+
+    // Repli automatique sur les 2 mots principaux du plat si la 1re recherche est vide
+    if (results.length === 0 && fallbackQuery && fallbackQuery.toLowerCase() !== primaryQuery.toLowerCase()) {
+        const remaining = deadline - Date.now();
+        if (remaining >= 900) {
+            results = await fetchWikimediaPhotoSearchOnce(fallbackQuery, remaining);
+        }
+    }
+
+    // Dernier repli sur le mot-clé principal du plat s'il reste assez de budget temps
+    if (results.length === 0 && secondaryFallback &&
+        secondaryFallback.toLowerCase() !== primaryQuery.toLowerCase() &&
+        secondaryFallback.toLowerCase() !== fallbackQuery.toLowerCase()) {
+        const remaining = deadline - Date.now();
+        if (remaining >= 900) {
+            results = await fetchWikimediaPhotoSearchOnce(secondaryFallback, remaining);
+        }
+    }
+
+    return results.slice(0, 6);
+}
+
+function setPhotoSearchStatus(mode, message = '') {
+    const statusEl = document.getElementById('photoSearchStatus');
+    if (!statusEl) return;
+    if (mode === 'hidden' || !message) {
+        statusEl.className = 'photo-search-status hidden';
+        statusEl.innerHTML = '';
+        return;
+    }
+    const icon = mode === 'loading'
+        ? '<i class="fa-solid fa-spinner fa-spin"></i>'
+        : (mode === 'success'
+            ? '<i class="fa-solid fa-circle-check"></i>'
+            : '<i class="fa-solid fa-triangle-exclamation"></i>');
+    statusEl.className = `photo-search-status ${mode}`;
+    statusEl.innerHTML = `${icon}<span>${escapeHtml(message)}</span>`;
+}
+
+function clearPhotoSearchPanel() {
+    setPhotoSearchStatus('hidden');
+    const grid = document.getElementById('photoCandidatesGrid');
+    if (grid) {
+        grid.innerHTML = '';
+        grid.classList.add('hidden');
+    }
+    const queryInput = document.getElementById('photoSearchQueryInput');
+    if (queryInput) queryInput.value = '';
+    const directInput = document.getElementById('directPhotoUrlInput');
+    if (directInput) directInput.value = '';
+}
+
+function hideUrlPhotoPickerBanner() {
+    const banner = document.getElementById('urlPhotoPickerBanner');
+    const grid = document.getElementById('urlPhotoPickerGrid');
+    if (banner) banner.classList.add('hidden');
+    if (grid) grid.innerHTML = '';
+}
+
+function syncPickFromUrlPhotosBtn() {
+    const btn = document.getElementById('pickFromUrlPhotosBtn');
+    const urlInput = document.getElementById('recipeUrl');
+    if (!btn) return;
+    const rawVal = urlInput ? urlInput.value.trim() : '';
+    const normalized = rawVal ? normalizeRecipeUrl(rawVal) : '';
+    const hasValidUrl = Boolean(normalized && /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(normalized));
+    btn.classList.toggle('hidden', !hasValidUrl && urlCandidateImages.length === 0);
+}
+
+function updateCandidateSelectionUI() {
+    const selectedKey = selectedUrlCoverImage ? getCanonicalImageKey(selectedUrlCoverImage) : '';
+    document.querySelectorAll('.photo-candidate-card').forEach(card => {
+        const cardUrl = card.dataset.photoUrl || '';
+        const isSelected = Boolean(
+            selectedUrlCoverImage &&
+            (cardUrl === selectedUrlCoverImage || (selectedKey && getCanonicalImageKey(cardUrl) === selectedKey))
+        );
+        card.classList.toggle('selected', isSelected);
+        let badge = card.querySelector('.photo-selected-badge');
+        if (isSelected && !badge) {
+            badge = document.createElement('span');
+            badge.className = 'photo-selected-badge';
+            badge.innerHTML = '<i class="fa-solid fa-check"></i> Choisie';
+            card.appendChild(badge);
+        } else if (!isSelected && badge) {
+            badge.remove();
+        }
+    });
+}
+
+/**
+ * Applique une URL d'image comme photo de couverture (position 0) du formulaire,
+ * puis tente en arrière-plan de la télécharger en Blob pour un stockage fiable dans Supabase.
+ */
+async function applyCoverPhotoFromUrl(imageUrl, options = {}) {
+    const { replaceExistingCover = true, fetchBlob = true, silent = false } = options;
+    const safeUrl = isSafeHttpImageUrl(imageUrl);
+    if (!safeUrl) return false;
+
+    const allSlots = [
+        ...currentRecipeImages,
+        ...pendingImageBlobs.filter(b => b instanceof Blob)
+    ];
+
+    const hadUrlCover = Boolean(selectedUrlCoverImage);
+    const shouldReplaceFirst = allSlots.length > 0 && (replaceExistingCover || hadUrlCover || allSlots.length === 1);
+
+    if (shouldReplaceFirst) {
+        allSlots[0] = safeUrl;
+    } else {
+        allSlots.unshift(safeUrl);
+    }
+
+    currentRecipeImages = allSlots;
+    pendingImageBlobs = [];
+    selectedUrlCoverImage = safeUrl;
+
+    renderFormImagePreviews();
+    updateCandidateSelectionUI();
+
+    if (!silent) {
+        showToast("Photo de couverture mise à jour !", "success");
+    }
+
+    if (fetchBlob) {
+        const myToken = ++coverPhotoApplyToken;
+        const mySession = formSessionToken;
+        try {
+            const imgBlob = await fetchImageAsBlob(safeUrl);
+            if (
+                imgBlob &&
+                myToken === coverPhotoApplyToken &&
+                mySession === formSessionToken &&
+                currentRecipeImages[0] === safeUrl
+            ) {
+                const compressed = await compressImageBlob(imgBlob, 1600, 0.85) || imgBlob;
+                compressed._sourceUrl = safeUrl;
+                currentRecipeImages[0] = compressed;
+                renderFormImagePreviews();
+                updateCandidateSelectionUI();
+            }
+        } catch {}
+    }
+
+    return true;
+}
+
+/**
+ * Affiche une grille cliquable de photos candidates dans #urlPhotoPickerGrid ou #photoCandidatesGrid
+ */
+function renderCandidateCardsIntoGrid(gridEl, items, options = {}) {
+    if (!gridEl) return;
+    const { replaceExistingCover = true, showSource = false } = options;
+
+    gridEl.innerHTML = '';
+    const normalizedItems = (Array.isArray(items) ? items : [])
+        .map((entry, idx) => {
+            if (typeof entry === 'string') {
+                const safe = isSafeHttpImageUrl(entry);
+                return safe ? { thumbUrl: safe, fullUrl: safe, title: `Photo ${idx + 1}`, source: '' } : null;
+            }
+            if (entry && typeof entry === 'object') {
+                const safeThumb = isSafeHttpImageUrl(entry.thumbUrl || entry.fullUrl);
+                const safeFull = isSafeHttpImageUrl(entry.fullUrl || entry.thumbUrl);
+                if (!safeThumb || !safeFull) return null;
+                return {
+                    thumbUrl: safeThumb,
+                    fullUrl: safeFull,
+                    title: String(entry.title || `Photo ${idx + 1}`),
+                    source: String(entry.source || '')
+                };
+            }
+            return null;
+        })
+        .filter(Boolean);
+
+    if (normalizedItems.length === 0) {
+        gridEl.classList.add('hidden');
+        return;
+    }
+
+    gridEl.classList.remove('hidden');
+
+    normalizedItems.forEach((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'photo-candidate-card';
+        btn.dataset.photoUrl = item.fullUrl;
+        btn.title = item.title;
+        btn.setAttribute('aria-label', `Choisir la photo : ${item.title}`);
+
+        const img = document.createElement('img');
+        img.src = item.thumbUrl;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        img.onerror = () => {
+            btn.remove();
+            if (gridEl.children.length === 0) {
+                gridEl.classList.add('hidden');
+            }
+        };
+        btn.appendChild(img);
+
+        if (showSource && item.source) {
+            const srcBadge = document.createElement('span');
+            srcBadge.className = 'photo-candidate-source';
+            srcBadge.textContent = item.source;
+            btn.appendChild(srcBadge);
+        }
+
+        btn.addEventListener('click', () => {
+            applyCoverPhotoFromUrl(item.fullUrl, { replaceExistingCover });
+        });
+
+        gridEl.appendChild(btn);
+    });
+
+    updateCandidateSelectionUI();
+}
+
+function renderUrlPhotoPicker(candidateItems, customTitle = '') {
+    const banner = document.getElementById('urlPhotoPickerBanner');
+    const titleEl = document.getElementById('urlPhotoPickerTitle');
+    const gridEl = document.getElementById('urlPhotoPickerGrid');
+    if (!banner || !gridEl) return;
+
+    const list = Array.isArray(candidateItems) ? candidateItems.filter(Boolean) : [];
+    if (list.length < 2) {
+        hideUrlPhotoPickerBanner();
+        return;
+    }
+
+    if (titleEl) {
+        titleEl.textContent = customTitle || `📸 ${list.length} photos trouvées — choisissez celle que vous voulez :`;
+    }
+    const hasSources = typeof list[0] === 'object' && Boolean(list[0]?.source);
+    renderCandidateCardsIntoGrid(gridEl, list, { replaceExistingCover: true, showSource: hasSources });
+    banner.classList.remove('hidden');
+}
+
+async function runOnlinePhotoSearchInForm(rawQuery, type = '', keywords = [], options = {}) {
+    const query = String(rawQuery || '').trim();
+    const gridEl = document.getElementById('photoCandidatesGrid');
+    const autoBtn = document.getElementById('autoFindPhotoBtn');
+    const runBtn = document.getElementById('runPhotoSearchBtn');
+
+    if (!query) {
+        setPhotoSearchStatus('error', "Saisissez d'abord le titre de la recette ou un mot-clé photo.");
+        document.getElementById('photoSearchQueryInput')?.focus();
+        return [];
+    }
+
+    const myToken = ++photoSearchRequestToken;
+    const mySession = formSessionToken;
+
+    if (autoBtn) autoBtn.disabled = true;
+    if (runBtn) runBtn.disabled = true;
+    setPhotoSearchStatus('loading', `Recherche de photos pour « ${query} »...`);
+
+    try {
+        const photos = await searchRecipePhotosOnline(query, type, keywords, 4500);
+        if (myToken !== photoSearchRequestToken || mySession !== formSessionToken) return [];
+
+        if (photos.length === 0) {
+            if (gridEl) {
+                gridEl.innerHTML = '';
+                gridEl.classList.add('hidden');
+            }
+            setPhotoSearchStatus('error', "Aucune photo trouvée pour cette recherche. Essayez un nom de plat plus simple (ex : « gratin potiron », « tarte pommes ») ou collez une URL d'image.");
+            return [];
+        }
+
+        renderCandidateCardsIntoGrid(gridEl, photos, { replaceExistingCover: false, showSource: true });
+        setPhotoSearchStatus('success', `${photos.length} photo${photos.length > 1 ? 's' : ''} trouvée${photos.length > 1 ? 's' : ''} — cliquez sur celle que vous voulez utiliser !`);
+
+        if (options.autoAttachFirstIfEmpty && currentRecipeImages.length === 0 && pendingImageBlobs.length === 0) {
+            applyCoverPhotoFromUrl(photos[0].fullUrl, { replaceExistingCover: true, silent: true });
+        }
+        return photos;
+    } catch (err) {
+        if (myToken !== photoSearchRequestToken || mySession !== formSessionToken) return [];
+        console.warn("Erreur recherche photo en ligne:", err);
+        setPhotoSearchStatus('error', "Impossible de joindre Wikipédia/Wikimedia pour le moment. Réessayez dans un instant.");
+        return [];
+    } finally {
+        if (myToken === photoSearchRequestToken) {
+            if (autoBtn) autoBtn.disabled = false;
+            if (runBtn) runBtn.disabled = false;
+        }
+    }
+}
+
+async function loadPhotosFromRecipeUrlInForm() {
+    const urlInput = document.getElementById('recipeUrl');
+    const gridEl = document.getElementById('photoCandidatesGrid');
+    const pickBtn = document.getElementById('pickFromUrlPhotosBtn');
+    const cleanUrl = normalizeRecipeUrl(urlInput ? urlInput.value : '');
+
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
+        setPhotoSearchStatus('error', "Aucun lien web valide n'est associé à cette recette.");
+        return;
+    }
+
+    // Réutiliser le cache si déjà extrait pour exactement cette URL
+    if (urlCandidateImages.length > 0 && urlCandidateSourceUrl === cleanUrl) {
+        renderCandidateCardsIntoGrid(gridEl, urlCandidateImages, { replaceExistingCover: false, showSource: false });
+        setPhotoSearchStatus('success', `${urlCandidateImages.length} photo${urlCandidateImages.length > 1 ? 's' : ''} du lien web — cliquez pour choisir !`);
+        return;
+    }
+
+    const myToken = ++photoSearchRequestToken;
+    const mySession = formSessionToken;
+
+    if (pickBtn) pickBtn.disabled = true;
+    setPhotoSearchStatus('loading', "Récupération des photos depuis le lien de la recette...");
+
+    try {
+        const html = await fetchHtmlWithCorsFallback(cleanUrl);
+        if (myToken !== photoSearchRequestToken || mySession !== formSessionToken) return;
+
+        const candidates = extractCandidateImagesFromHtml(html, cleanUrl);
+        urlCandidateImages = candidates;
+        urlCandidateSourceUrl = cleanUrl;
+
+        if (candidates.length === 0) {
+            if (gridEl) {
+                gridEl.innerHTML = '';
+                gridEl.classList.add('hidden');
+            }
+            setPhotoSearchStatus('error', "Aucune photo exploitable trouvée sur cette page. Essayez « Trouver une photo automatiquement » !");
+            return;
+        }
+
+        renderCandidateCardsIntoGrid(gridEl, candidates, { replaceExistingCover: false, showSource: false });
+        setPhotoSearchStatus('success', `${candidates.length} photo${candidates.length > 1 ? 's' : ''} trouvée${candidates.length > 1 ? 's' : ''} sur la page — cliquez pour choisir !`);
+    } catch (err) {
+        if (myToken !== photoSearchRequestToken || mySession !== formSessionToken) return;
+        const classified = classifyAppError(err, 'url-import');
+        setPhotoSearchStatus('error', `${classified.title} — utilisez « Trouver une photo automatiquement » à la place.`);
+    } finally {
+        if (myToken === photoSearchRequestToken && pickBtn) {
+            pickBtn.disabled = false;
+        }
     }
 }
 
@@ -2853,21 +3667,75 @@ async function importRecipeFromWebUrl(rawUrl) {
             throw notFoundErr;
         }
 
-        // 4. Télécharger l'image de la recette si trouvée pour l'intégrer directement
+        // 4. Extraire toutes les photos candidates de la page web (ou rechercher en ligne si aucune trouvée)
+        const htmlCandidates = fetchedHtml
+            ? extractCandidateImagesFromHtml(fetchedHtml, cleanUrl, recipeResult._rawSchemaItem || null)
+            : [];
+        const combinedCandidates = [];
+        const seenCandidateKeys = new Set();
+        const pushUniqueCandidate = (rawImgUrl) => {
+            if (!rawImgUrl || combinedCandidates.length >= 8) return;
+            const abs = makeAbsoluteUrl(String(rawImgUrl).trim(), cleanUrl);
+            const safe = isSafeHttpImageUrl(abs);
+            if (!safe || isExcludedPageImageUrl(safe)) return;
+            const key = getCanonicalImageKey(safe);
+            if (!key || seenCandidateKeys.has(key)) return;
+            seenCandidateKeys.add(key);
+            combinedCandidates.push(safe);
+        };
+
         if (recipeResult.imageUrl) {
-            try {
-                setUrlImportStatus('loading', "Récupération de la photo du plat...");
-                const imgBlob = await fetchImageAsBlob(recipeResult.imageUrl);
-                if (imgBlob) {
-                    pendingImageBlobs = [imgBlob];
-                    currentRecipeImages = [];
-                } else {
-                    currentRecipeImages = [recipeResult.imageUrl];
-                    pendingImageBlobs = [];
-                }
-            } catch {
-                currentRecipeImages = [recipeResult.imageUrl];
-                pendingImageBlobs = [];
+            pushUniqueCandidate(recipeResult.imageUrl);
+        }
+        htmlCandidates.forEach(pushUniqueCandidate);
+
+        urlCandidateImages = combinedCandidates;
+        urlCandidateSourceUrl = cleanUrl;
+        selectedUrlCoverImage = null;
+
+        if (combinedCandidates.length >= 1) {
+            setUrlImportStatus('loading', combinedCandidates.length > 1
+                ? `${combinedCandidates.length} photos trouvées — préparation de la couverture...`
+                : "Récupération de la photo du plat...");
+            await applyCoverPhotoFromUrl(combinedCandidates[0], { replaceExistingCover: true, silent: true });
+            if (combinedCandidates.length >= 2) {
+                renderUrlPhotoPicker(combinedCandidates);
+            } else {
+                hideUrlPhotoPickerBanner();
+            }
+        } else {
+            hideUrlPhotoPickerBanner();
+            // Aucune photo trouvée sur la page : tentative rapide non bloquante via Wikipédia / Wikimedia (3.5s)
+            const importSession = formSessionToken;
+            const autoTitle = recipeResult.title || '';
+            const autoType = recipeResult.type || '';
+            const autoKeywords = Array.isArray(recipeResult.keywords) ? recipeResult.keywords : [];
+            if (autoTitle) {
+                searchRecipePhotosOnline(autoTitle, autoType, autoKeywords, 3500)
+                    .then(onlinePhotos => {
+                        const recipeModal = document.getElementById('recipeModal');
+                        if (
+                            importSession !== formSessionToken ||
+                            !recipeModal ||
+                            recipeModal.classList.contains('hidden') ||
+                            !Array.isArray(onlinePhotos) ||
+                            onlinePhotos.length === 0
+                        ) {
+                            return;
+                        }
+                        if (currentRecipeImages.length === 0 && pendingImageBlobs.length === 0) {
+                            applyCoverPhotoFromUrl(onlinePhotos[0].fullUrl, { replaceExistingCover: true, silent: true });
+                        }
+                        const gridEl = document.getElementById('photoCandidatesGrid');
+                        if (gridEl) {
+                            renderCandidateCardsIntoGrid(gridEl, onlinePhotos, { replaceExistingCover: false, showSource: true });
+                            setPhotoSearchStatus('success', `${onlinePhotos.length} photo${onlinePhotos.length > 1 ? 's' : ''} suggérée${onlinePhotos.length > 1 ? 's' : ''} automatiquement — cliquez pour changer.`);
+                        }
+                        if (onlinePhotos.length >= 2) {
+                            renderUrlPhotoPicker(onlinePhotos, `📸 ${onlinePhotos.length} photos suggérées — choisissez celle que vous voulez :`);
+                        }
+                    })
+                    .catch(() => {});
             }
         }
 
@@ -2910,14 +3778,23 @@ async function importRecipeFromWebUrl(rawUrl) {
 
         document.getElementById('recipeContent').value = formattedContent;
         document.getElementById('recipeUrl').value = cleanUrl;
+        syncPickFromUrlPhotosBtn();
 
         renderFormImagePreviews();
 
         // Basculer sur l'onglet texte pour voir les ingrédients et étapes
         switchFormTab('text-tab');
 
-        setUrlImportStatus('success', "Recette importée avec succès !");
-        showToast("Recette importée avec succès ! Titre, ingrédients, étapes et photo pré-remplis.", "success");
+        const photoNote = combinedCandidates.length >= 2
+            ? ` (${combinedCandidates.length} photos disponibles au choix !)`
+            : '';
+        setUrlImportStatus('success', `Recette importée avec succès !${photoNote}`);
+        showToast(
+            combinedCandidates.length >= 2
+                ? `Recette importée ! ${combinedCandidates.length} photos trouvées — choisissez votre préférée en haut du formulaire.`
+                : "Recette importée avec succès ! Titre, ingrédients, étapes et photo pré-remplis.",
+            "success"
+        );
 
         setTimeout(() => {
             const box = document.getElementById('urlImportStatus');
@@ -2940,12 +3817,13 @@ async function importRecipeFromWebUrl(rawUrl) {
 }
 
 async function fetchImageAsBlob(imageUrl) {
-    if (!imageUrl) return null;
+    const safeUrl = isSafeHttpImageUrl(imageUrl);
+    if (!safeUrl) return null;
 
     // 1. Priorité à l'Edge Function Supabase si disponible
     if (edgeProxyState.available) {
         try {
-            const data = await callEdgeProxy({ action: 'fetch-image', url: imageUrl }, 8000);
+            const data = await callEdgeProxy({ action: 'fetch-image', url: safeUrl }, 8000);
             if (data && data.dataUrl) {
                 const res = await fetch(data.dataUrl);
                 const blob = await res.blob();
@@ -2954,12 +3832,27 @@ async function fetchImageAsBlob(imageUrl) {
         } catch {}
     }
 
-    // 2. Repli proxy public avec timeout strict 3.5s
+    // 2. Tentative directe (rapide sur Wikipédia / Wikimedia Commons / CDN CORS-compatibles, timeout 3.5s)
+    let directTimer = null;
+    try {
+        const directController = new AbortController();
+        directTimer = setTimeout(() => directController.abort(), 3500);
+        const res = await fetch(safeUrl, { signal: directController.signal });
+        if (res.ok) {
+            const blob = await res.blob();
+            clearTimeout(directTimer);
+            if (blob && blob.type.startsWith('image/')) return blob;
+        }
+    } catch {} finally {
+        if (directTimer) clearTimeout(directTimer);
+    }
+
+    // 3. Repli proxy public avec timeout strict 3.5s
     let timer = null;
     try {
         const controller = new AbortController();
         timer = setTimeout(() => controller.abort(), 3500);
-        const proxied = `https://api.allorigins.win/raw?url=${encodeURIComponent(imageUrl)}`;
+        const proxied = `https://api.allorigins.win/raw?url=${encodeURIComponent(safeUrl)}`;
         const res = await fetch(proxied, { signal: controller.signal });
         if (res.ok) {
             const blob = await res.blob();
@@ -3675,11 +4568,54 @@ function blobToDataUrl(blob) {
     });
 }
 
+function setFormImageAsCover(globalIdx) {
+    const allSlots = [
+        ...currentRecipeImages,
+        ...pendingImageBlobs.filter(b => b instanceof Blob)
+    ];
+    if (globalIdx <= 0 || globalIdx >= allSlots.length) return;
+    const [chosen] = allSlots.splice(globalIdx, 1);
+    allSlots.unshift(chosen);
+    currentRecipeImages = allSlots;
+    pendingImageBlobs = [];
+    selectedUrlCoverImage = typeof chosen === 'string'
+        ? chosen
+        : (chosen && typeof chosen._sourceUrl === 'string' ? chosen._sourceUrl : null);
+    renderFormImagePreviews();
+    updateCandidateSelectionUI();
+    showToast("Photo définie comme couverture ⭐", "success");
+}
+
+function triggerSinglePhotoReplace(source, index) {
+    const replaceInput = document.getElementById('replaceSinglePhotoInput');
+    if (!replaceInput) return;
+    photoReplaceTarget = { source, index };
+    replaceInput.value = '';
+    replaceInput.click();
+}
+
+function syncSelectedCoverAfterImageMutation() {
+    const allSlots = [
+        ...currentRecipeImages,
+        ...pendingImageBlobs.filter(b => b instanceof Blob)
+    ];
+    if (allSlots.length === 0) {
+        selectedUrlCoverImage = null;
+    } else {
+        const first = allSlots[0];
+        selectedUrlCoverImage = typeof first === 'string'
+            ? first
+            : (first && typeof first._sourceUrl === 'string' ? first._sourceUrl : null);
+    }
+    updateCandidateSelectionUI();
+}
+
 function renderFormImagePreviews() {
     const previewContainer = document.getElementById('imagePreview');
     const tabLabel = document.getElementById('imageTabBtnLabel');
     const analyzeBtn = document.getElementById('formAnalyzeImagesBtn');
-    const totalCount = currentRecipeImages.length + pendingImageBlobs.length;
+    const validPendingCount = pendingImageBlobs.filter(b => b instanceof Blob).length;
+    const totalCount = currentRecipeImages.length + validPendingCount;
 
     if (tabLabel) {
         tabLabel.textContent = totalCount > 0 ? `Photo / Scan (${totalCount})` : 'Photo / Scan';
@@ -3700,46 +4636,82 @@ function renderFormImagePreviews() {
     if (totalCount > 0) {
         const statusBanner = document.createElement('div');
         statusBanner.style.cssText = 'width: 100%; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; padding: 0.6rem 0.9rem; border-radius: 8px; font-size: 0.88rem; font-weight: 500; display: flex; align-items: center; gap: 0.5rem;';
-        statusBanner.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span>${totalCount} page${totalCount > 1 ? 's' : ''} scannée${totalCount > 1 ? 's' : ''} prête${totalCount > 1 ? 's' : ''} à être enregistrée${totalCount > 1 ? 's' : ''}</span>`;
+        statusBanner.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span>${totalCount} photo${totalCount > 1 ? 's' : ''} / scan${totalCount > 1 ? 's' : ''} prête${totalCount > 1 ? 's' : ''} à être enregistrée${totalCount > 1 ? 's' : ''}</span>`;
         previewContainer.appendChild(statusBanner);
     }
 
-    // Afficher les URLs existantes (en modification)
-    currentRecipeImages.forEach((url, idx) => {
-        const safeUrl = sanitizeImageUrl(url);
-        if (!safeUrl) return;
-        const wrapper = document.createElement('div');
-        wrapper.className = 'preview-thumb-card';
-        wrapper.innerHTML = `
-            <button type="button" class="remove-preview-btn" title="Supprimer cette page">&times;</button>
-            <img src="${safeUrl}" alt="Page ${idx + 1}">
-            <small style="color: var(--text-muted);">Page ${idx + 1}</small>
-        `;
-        wrapper.querySelector('.remove-preview-btn').addEventListener('click', () => {
-            currentRecipeImages.splice(idx, 1);
-            renderFormImagePreviews();
-        });
-        previewContainer.appendChild(wrapper);
+    const slots = [];
+    currentRecipeImages.forEach((item, idx) => {
+        slots.push({ source: 'existing', index: idx, value: item });
+    });
+    pendingImageBlobs.forEach((blob, idx) => {
+        if (blob instanceof Blob) {
+            slots.push({ source: 'pending', index: idx, value: blob });
+        }
     });
 
-    // Afficher les nouveaux blobs en attente d'upload
-    pendingImageBlobs.forEach((blob, idx) => {
-        if (!(blob instanceof Blob)) return;
-        const url = URL.createObjectURL(blob);
-        formPreviewObjectUrls.push(url);
-        const safeUrl = sanitizeImageUrl(url);
+    slots.forEach((slot, globalIdx) => {
+        let previewUrl = '';
+        let isBlobItem = false;
+
+        if (slot.value instanceof Blob) {
+            isBlobItem = true;
+            const objUrl = URL.createObjectURL(slot.value);
+            formPreviewObjectUrls.push(objUrl);
+            previewUrl = sanitizeImageUrl(objUrl);
+        } else if (typeof slot.value === 'string') {
+            previewUrl = sanitizeImageUrl(slot.value);
+        }
+        if (!previewUrl) return;
+
+        const isCover = globalIdx === 0;
+        const pageNum = globalIdx + 1;
         const wrapper = document.createElement('div');
-        wrapper.className = 'preview-thumb-card new-page';
-        const pageNum = currentRecipeImages.length + idx + 1;
+        wrapper.className = `preview-thumb-card${isBlobItem ? ' new-page' : ''}${isCover ? ' is-cover' : ''}`;
+
+        const captionText = isCover
+            ? (isBlobItem ? 'Couverture (Prête)' : 'Photo de couverture')
+            : (isBlobItem ? `Page ${pageNum} (Prête)` : `Page ${pageNum}`);
+        const captionColor = isBlobItem ? '#fda4af' : 'var(--text-muted)';
+
         wrapper.innerHTML = `
-            <button type="button" class="remove-preview-btn" title="Supprimer cette page">&times;</button>
-            <img src="${safeUrl}" alt="Page ${pageNum}">
-            <small style="color: #fda4af;">Page ${pageNum} (Prête)</small>
+            ${isCover ? '<span class="cover-badge-mini"><i class="fa-solid fa-star"></i> Couverture</span>' : ''}
+            <button type="button" class="remove-preview-btn" title="Supprimer cette photo" aria-label="Supprimer cette photo">&times;</button>
+            <img src="${previewUrl}" alt="${escapeHtml(captionText)}">
+            <small style="color: ${captionColor};">${escapeHtml(captionText)}</small>
+            <div class="preview-thumb-actions">
+                ${!isCover ? '<button type="button" class="set-cover-btn" title="Définir comme photo de couverture" aria-label="Définir comme photo de couverture">⭐</button>' : ''}
+                <button type="button" class="replace-preview-btn" title="Remplacer cette photo par un fichier" aria-label="Remplacer cette photo">🔄</button>
+            </div>
         `;
-        wrapper.querySelector('.remove-preview-btn').addEventListener('click', () => {
-            pendingImageBlobs.splice(idx, 1);
-            renderFormImagePreviews();
-        });
+
+        const setCoverBtn = wrapper.querySelector('.set-cover-btn');
+        if (setCoverBtn) {
+            setCoverBtn.addEventListener('click', () => {
+                setFormImageAsCover(globalIdx);
+            });
+        }
+
+        const replaceBtn = wrapper.querySelector('.replace-preview-btn');
+        if (replaceBtn) {
+            replaceBtn.addEventListener('click', () => {
+                triggerSinglePhotoReplace(slot.source, slot.index);
+            });
+        }
+
+        const removeBtn = wrapper.querySelector('.remove-preview-btn');
+        if (removeBtn) {
+            removeBtn.addEventListener('click', () => {
+                if (slot.source === 'existing') {
+                    currentRecipeImages.splice(slot.index, 1);
+                } else {
+                    pendingImageBlobs.splice(slot.index, 1);
+                }
+                syncSelectedCoverAfterImageMutation();
+                renderFormImagePreviews();
+            });
+        }
+
         previewContainer.appendChild(wrapper);
     });
 }
@@ -3791,7 +4763,11 @@ function setupRecipeForm() {
             if (recipeUrlInput.value.trim()) {
                 recipeUrlInput.value = normalizeRecipeUrl(recipeUrlInput.value);
             }
+            syncPickFromUrlPhotosBtn();
         };
+        recipeUrlInput.addEventListener('input', () => {
+            syncPickFromUrlPhotosBtn();
+        });
         recipeUrlInput.addEventListener('blur', cleanUrlField);
         recipeUrlInput.addEventListener('paste', () => {
             setTimeout(cleanUrlField, 50);
@@ -3803,6 +4779,130 @@ function setupRecipeForm() {
                 e.preventDefault();
                 importRecipeFromWebUrl(recipeUrlInput.value);
             }
+        });
+    }
+
+    // Contrôles de sélection / recherche / remplacement de photo
+    const closeUrlPhotoPickerBtn = document.getElementById('closeUrlPhotoPickerBtn');
+    const autoFindPhotoBtn = document.getElementById('autoFindPhotoBtn');
+    const runPhotoSearchBtn = document.getElementById('runPhotoSearchBtn');
+    const photoSearchQueryInput = document.getElementById('photoSearchQueryInput');
+    const pickFromUrlPhotosBtn = document.getElementById('pickFromUrlPhotosBtn');
+    const addDirectPhotoUrlBtn = document.getElementById('addDirectPhotoUrlBtn');
+    const directPhotoUrlInput = document.getElementById('directPhotoUrlInput');
+    const replaceSinglePhotoInput = document.getElementById('replaceSinglePhotoInput');
+
+    if (closeUrlPhotoPickerBtn) {
+        closeUrlPhotoPickerBtn.addEventListener('click', () => {
+            hideUrlPhotoPickerBanner();
+        });
+    }
+
+    if (autoFindPhotoBtn) {
+        autoFindPhotoBtn.addEventListener('click', () => {
+            const titleVal = document.getElementById('recipeTitle')?.value.trim() || '';
+            const customVal = photoSearchQueryInput?.value.trim() || '';
+            const query = titleVal || customVal;
+            const typeVal = document.getElementById('recipeType')?.value || '';
+            const keywordsArr = (document.getElementById('recipeKeywords')?.value || '')
+                .split(',').map(k => k.trim()).filter(Boolean);
+            runOnlinePhotoSearchInForm(query, typeVal, keywordsArr, { autoAttachFirstIfEmpty: true });
+        });
+    }
+
+    const triggerManualPhotoSearch = () => {
+        const customVal = photoSearchQueryInput?.value.trim() || '';
+        const titleVal = document.getElementById('recipeTitle')?.value.trim() || '';
+        const query = customVal || titleVal;
+        const typeVal = document.getElementById('recipeType')?.value || '';
+        const keywordsArr = (document.getElementById('recipeKeywords')?.value || '')
+            .split(',').map(k => k.trim()).filter(Boolean);
+        runOnlinePhotoSearchInForm(query, typeVal, keywordsArr);
+    };
+
+    if (runPhotoSearchBtn) {
+        runPhotoSearchBtn.addEventListener('click', triggerManualPhotoSearch);
+    }
+
+    if (photoSearchQueryInput) {
+        photoSearchQueryInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                triggerManualPhotoSearch();
+            }
+        });
+    }
+
+    if (pickFromUrlPhotosBtn) {
+        pickFromUrlPhotosBtn.addEventListener('click', () => {
+            loadPhotosFromRecipeUrlInForm();
+        });
+    }
+
+    const handleAddDirectPhotoUrl = async () => {
+        if (!directPhotoUrlInput) return;
+        const rawVal = directPhotoUrlInput.value.trim();
+        if (!rawVal) {
+            showToast("Collez d'abord l'adresse directe d'une image (https://...).", "error");
+            directPhotoUrlInput.focus();
+            return;
+        }
+        const normalized = /^data:image\//i.test(rawVal) ? rawVal : normalizeRecipeUrl(rawVal);
+        const safeUrl = isSafeHttpImageUrl(normalized);
+        if (!safeUrl) {
+            showToast("Adresse d'image invalide. Utilisez un lien commençant par https://.", "error");
+            directPhotoUrlInput.focus();
+            return;
+        }
+
+        if (addDirectPhotoUrlBtn) addDirectPhotoUrlBtn.disabled = true;
+        try {
+            await applyCoverPhotoFromUrl(safeUrl, { replaceExistingCover: false, fetchBlob: true, silent: false });
+            directPhotoUrlInput.value = '';
+        } finally {
+            if (addDirectPhotoUrlBtn) addDirectPhotoUrlBtn.disabled = false;
+        }
+    };
+
+    if (addDirectPhotoUrlBtn) {
+        addDirectPhotoUrlBtn.addEventListener('click', handleAddDirectPhotoUrl);
+    }
+
+    if (directPhotoUrlInput) {
+        directPhotoUrlInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddDirectPhotoUrl();
+            }
+        });
+    }
+
+    if (replaceSinglePhotoInput) {
+        replaceSinglePhotoInput.addEventListener('change', async (e) => {
+            const file = e.target.files && e.target.files[0];
+            const target = photoReplaceTarget;
+            photoReplaceTarget = null;
+            replaceSinglePhotoInput.value = '';
+            if (!file || !target) return;
+            if (file.type && !file.type.startsWith('image/')) {
+                showToast("Veuillez sélectionner un fichier image valide.", "error");
+                return;
+            }
+            const compressed = await compressImageBlob(file, 1600, 0.85);
+            if (!compressed) {
+                showToast("Impossible de préparer cette image.", "error");
+                return;
+            }
+            if (target.source === 'existing' && target.index >= 0 && target.index < currentRecipeImages.length) {
+                currentRecipeImages[target.index] = compressed;
+            } else if (target.source === 'pending' && target.index >= 0 && target.index < pendingImageBlobs.length) {
+                pendingImageBlobs[target.index] = compressed;
+            } else {
+                pendingImageBlobs.push(compressed);
+            }
+            syncSelectedCoverAfterImageMutation();
+            renderFormImagePreviews();
+            showToast("Photo remplacée avec succès !", "success");
         });
     }
 
@@ -3909,61 +5009,66 @@ function setupRecipeForm() {
         }
 
         try {
-            let finalImages = [...currentRecipeImages];
+            let finalImages = [];
+            const orderedSources = [...currentRecipeImages, ...pendingImageBlobs];
 
-            // Téléversement de toutes les nouvelles pages vers Supabase Storage (avec repli Base64 compressé si le bucket n'est pas accessible)
-            if (pendingImageBlobs.length > 0) {
-                for (let i = 0; i < pendingImageBlobs.length; i++) {
-                    const rawBlob = pendingImageBlobs[i];
-                    if (!(rawBlob instanceof Blob)) continue;
-                    const uploadBlob = await compressImageBlob(rawBlob, 1600, 0.85) || rawBlob;
-                    const fileName = `recipe_${Date.now()}_p${i + 1}_${Math.random().toString(36).substring(2, 7)}.jpg`;
-                    let storedUrl = null;
-
-                    try {
-                        const { error: uploadError } = await supabaseClient.storage
-                            .from('recipe-images')
-                            .upload(fileName, uploadBlob, {
-                                contentType: 'image/jpeg',
-                                upsert: true
-                            });
-
-                        if (!uploadError) {
-                            const { data: publicUrlData } = supabaseClient.storage
-                                .from('recipe-images')
-                                .getPublicUrl(fileName);
-                            if (publicUrlData && publicUrlData.publicUrl) {
-                                const headController = new AbortController();
-                                const headTimer = setTimeout(() => headController.abort(), 4000);
-                                let checkRes = null;
-                                try {
-                                    checkRes = await fetch(publicUrlData.publicUrl, {
-                                        method: 'HEAD',
-                                        signal: headController.signal
-                                    });
-                                } catch {} finally {
-                                    clearTimeout(headTimer);
-                                }
-                                if (checkRes && checkRes.ok) {
-                                    storedUrl = publicUrlData.publicUrl;
-                                } else {
-                                    console.warn("L'URL publique du bucket n'est pas accessible en lecture, repli Base64 compressé.");
-                                }
-                            }
-                        } else {
-                            console.warn("Bucket storage non disponible, utilisation du stockage direct Base64 compressé:", uploadError.message);
-                        }
-                    } catch (storageErr) {
-                        console.warn("Repli sur stockage direct Base64 compressé:", storageErr);
-                    }
-
-                    if (!storedUrl) {
-                        const compactBlob = await compressImageBlob(uploadBlob, 1200, 0.72) || uploadBlob;
-                        storedUrl = await blobToDataUrl(compactBlob);
-                    }
-
-                    finalImages.push(storedUrl);
+            // Conserver l'ordre exact (couverture en index 0) et téléverser chaque Blob vers Supabase Storage (avec repli Base64 compressé)
+            for (let i = 0; i < orderedSources.length; i++) {
+                const entry = orderedSources[i];
+                if (typeof entry === 'string') {
+                    const safeExisting = normalizeSafeImageUrl(entry);
+                    if (safeExisting) finalImages.push(safeExisting);
+                    continue;
                 }
+                if (!(entry instanceof Blob)) continue;
+
+                const uploadBlob = await compressImageBlob(entry, 1600, 0.85) || entry;
+                const fileName = `recipe_${Date.now()}_p${i + 1}_${Math.random().toString(36).substring(2, 7)}.jpg`;
+                let storedUrl = null;
+
+                try {
+                    const { error: uploadError } = await supabaseClient.storage
+                        .from('recipe-images')
+                        .upload(fileName, uploadBlob, {
+                            contentType: 'image/jpeg',
+                            upsert: true
+                        });
+
+                    if (!uploadError) {
+                        const { data: publicUrlData } = supabaseClient.storage
+                            .from('recipe-images')
+                            .getPublicUrl(fileName);
+                        if (publicUrlData && publicUrlData.publicUrl) {
+                            const headController = new AbortController();
+                            const headTimer = setTimeout(() => headController.abort(), 4000);
+                            let checkRes = null;
+                            try {
+                                checkRes = await fetch(publicUrlData.publicUrl, {
+                                    method: 'HEAD',
+                                    signal: headController.signal
+                                });
+                            } catch {} finally {
+                                clearTimeout(headTimer);
+                            }
+                            if (checkRes && checkRes.ok) {
+                                storedUrl = publicUrlData.publicUrl;
+                            } else {
+                                console.warn("L'URL publique du bucket n'est pas accessible en lecture, repli Base64 compressé.");
+                            }
+                        }
+                    } else {
+                        console.warn("Bucket storage non disponible, utilisation du stockage direct Base64 compressé:", uploadError.message);
+                    }
+                } catch (storageErr) {
+                    console.warn("Repli sur stockage direct Base64 compressé:", storageErr);
+                }
+
+                if (!storedUrl) {
+                    const compactBlob = await compressImageBlob(uploadBlob, 1200, 0.72) || uploadBlob;
+                    storedUrl = await blobToDataUrl(compactBlob);
+                }
+
+                finalImages.push(storedUrl);
             }
 
             // Format de stockage : URL unique string si 1 seule page, ou JSON array si plusieurs pages
@@ -4041,6 +5146,13 @@ function resetRecipeForm() {
     editingRecipeId = null;
     currentRecipeImages = [];
     pendingImageBlobs = [];
+    formSessionToken++;
+    photoSearchRequestToken++;
+    coverPhotoApplyToken++;
+    urlCandidateImages = [];
+    urlCandidateSourceUrl = '';
+    selectedUrlCoverImage = null;
+    photoReplaceTarget = null;
 
     document.getElementById('recipeForm').reset();
     document.getElementById('modalTitle').textContent = "Ajouter une recette";
@@ -4053,6 +5165,9 @@ function resetRecipeForm() {
         formErr.classList.add('hidden');
         formErr.innerHTML = '';
     }
+    hideUrlPhotoPickerBanner();
+    clearPhotoSearchPanel();
+    syncPickFromUrlPhotosBtn();
     setUrlImportStatus('hidden');
     const importPortionsInput = document.getElementById('importPortionsInput');
     const importPortionsDisplay = document.getElementById('importPortionsDisplay');
@@ -4496,17 +5611,38 @@ function openViewModal(recipe) {
     const modalDialog = viewModal ? viewModal.querySelector('.view-recipe-modal-content') : null;
     const useHeroBanner = viewRecipeActiveImages.length === 1 && !isScan;
 
+    const openPhotoEditorForRecipe = () => {
+        viewModal.classList.add('hidden');
+        openEditModal(recipe);
+        switchFormTab('image-tab');
+        syncPickFromUrlPhotosBtn();
+        const modalScroll = document.querySelector('#recipeModal .modal-content');
+        if (modalScroll) modalScroll.scrollTop = 0;
+    };
+
+    const viewChangePhotoBtn = document.getElementById('viewChangePhotoBtn');
+    if (viewChangePhotoBtn) {
+        viewChangePhotoBtn.onclick = openPhotoEditorForRecipe;
+    }
+
     if (heroBanner) {
         if (useHeroBanner) {
             heroBanner.innerHTML = `
                 <img src="${escapeHtml(viewRecipeActiveImages[0])}" alt="${escapeHtml(recipe.title)}">
                 <div class="view-hero-gradient"></div>
+                <button type="button" id="heroChangePhotoBtn" class="btn mini-btn hero-photo-edit-btn" title="Modifier ou changer la photo de couverture">
+                    <i class="fa-solid fa-camera"></i> Changer la photo
+                </button>
                 <button type="button" id="openHeroZoomBtn" class="btn ghost-btn mini-btn hero-zoom-btn" title="Ouvrir le visualiseur HD et zoomer">
                     <i class="fa-solid fa-magnifying-glass-plus"></i> Zoom HD
                 </button>
             `;
             heroBanner.classList.remove('hidden');
             if (modalDialog) modalDialog.classList.add('has-hero');
+            const heroChangePhotoBtn = document.getElementById('heroChangePhotoBtn');
+            if (heroChangePhotoBtn) {
+                heroChangePhotoBtn.addEventListener('click', openPhotoEditorForRecipe);
+            }
         } else {
             heroBanner.innerHTML = '';
             heroBanner.classList.add('hidden');
@@ -4873,6 +6009,13 @@ function openEditModal(recipe) {
     editingRecipeId = recipe.id;
     currentRecipeImages = getRecipeImages(recipe);
     pendingImageBlobs = [];
+    formSessionToken++;
+    photoSearchRequestToken++;
+    coverPhotoApplyToken++;
+    urlCandidateImages = [];
+    urlCandidateSourceUrl = '';
+    selectedUrlCoverImage = typeof currentRecipeImages[0] === 'string' ? currentRecipeImages[0] : null;
+    photoReplaceTarget = null;
 
     document.getElementById('modalTitle').textContent = "Modifier la recette";
     document.getElementById('recipeTitle').value = recipe.title;
@@ -4891,6 +6034,9 @@ function openEditModal(recipe) {
         formErr.classList.add('hidden');
         formErr.innerHTML = '';
     }
+    hideUrlPhotoPickerBanner();
+    clearPhotoSearchPanel();
+    syncPickFromUrlPhotosBtn();
     setUrlImportStatus('hidden');
 
     renderFormImagePreviews();
@@ -6209,13 +7355,23 @@ async function saveSuggestedRecipeDirectly(item, btnEl) {
             cleanKeywords.push('idée ia');
         }
 
+        let autoImageUrl = isSafeHttpImageUrl(item.imageUrl || item.image_url || '') || null;
+        if (!autoImageUrl) {
+            try {
+                const foundPhotos = await searchRecipePhotosOnline(item.title, cleanType, cleanKeywords, 3000);
+                if (Array.isArray(foundPhotos) && foundPhotos.length > 0) {
+                    autoImageUrl = isSafeHttpImageUrl(foundPhotos[0].fullUrl || foundPhotos[0].thumbUrl) || null;
+                }
+            } catch {}
+        }
+
         const recipeData = {
             title: String(item.title || 'Nouvelle idée').trim(),
             type: cleanType,
             keywords: cleanKeywords,
             content: formatStructuredRecipeText(item),
             url: null,
-            image_url: null
+            image_url: autoImageUrl
         };
 
         const { error } = await supabaseClient.from('recipes').insert([recipeData]);
@@ -6244,6 +7400,7 @@ function openSuggestedRecipeInForm(item) {
     if (suggestionsModal) suggestionsModal.classList.add('hidden');
 
     resetRecipeForm();
+    const mySession = formSessionToken;
     applyAiParsedRecipeToForm(item, [], 0, { defaultKeywords: ['idée ia'] });
 
     const bannerText = document.getElementById('aiSuccessBannerText');
@@ -6261,6 +7418,34 @@ function openSuggestedRecipeInForm(item) {
         syncBodyModalLock();
         const scroll = recipeModal.querySelector('.modal-content');
         if (scroll) scroll.scrollTop = 0;
+    }
+
+    // Recherche de photo en arrière-plan (best-effort) pour pré-remplir et proposer les choix dans l'onglet Photo
+    const cleanType = ['entree', 'plat', 'dessert', 'boisson'].includes(item?.type) ? item.type : 'plat';
+    const cleanKeywords = Array.isArray(item?.keywords) ? item.keywords : [];
+    if (item && item.title) {
+        searchRecipePhotosOnline(item.title, cleanType, cleanKeywords, 4500)
+            .then(photos => {
+                const modal = document.getElementById('recipeModal');
+                if (
+                    mySession !== formSessionToken ||
+                    !modal ||
+                    modal.classList.contains('hidden') ||
+                    !Array.isArray(photos) ||
+                    photos.length === 0
+                ) {
+                    return;
+                }
+                const gridEl = document.getElementById('photoCandidatesGrid');
+                if (gridEl) {
+                    renderCandidateCardsIntoGrid(gridEl, photos, { replaceExistingCover: false, showSource: true });
+                    setPhotoSearchStatus('success', `${photos.length} photo${photos.length > 1 ? 's' : ''} proposée${photos.length > 1 ? 's' : ''} automatiquement — cliquez pour changer.`);
+                }
+                if (currentRecipeImages.length === 0 && pendingImageBlobs.length === 0) {
+                    applyCoverPhotoFromUrl(photos[0].fullUrl, { replaceExistingCover: true, silent: true });
+                }
+            })
+            .catch(() => {});
     }
 }
 

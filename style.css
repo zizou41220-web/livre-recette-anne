@@ -2748,7 +2748,10 @@ input:focus, textarea:focus {
     .toast-container,
     .back-to-top-btn,
     .hero-zoom-btn,
+    .hero-photo-edit-btn,
     .view-hero-banner,
+    .url-photo-picker-banner,
+    .photo-auto-search-box,
     .view-thumbnails-strip,
     .ingredients-progress-mini,
     .portions-selector-box,
@@ -3415,6 +3418,31 @@ input:focus, textarea:focus {
     color: #fff !important;
     border-color: rgba(255, 255, 255, 0.28) !important;
     backdrop-filter: blur(8px);
+}
+
+.hero-photo-edit-btn {
+    position: absolute;
+    left: 1rem;
+    bottom: 0.9rem;
+    background: rgba(17, 15, 22, 0.72) !important;
+    color: #fff !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    backdrop-filter: blur(8px);
+    z-index: 3;
+}
+
+.hero-zoom-btn:hover,
+.hero-photo-edit-btn:hover {
+    background: rgba(244, 63, 94, 0.88) !important;
+    border-color: rgba(255, 255, 255, 0.5) !important;
+    color: #fff !important;
+}
+
+[data-theme="light"] .hero-photo-edit-btn,
+[data-theme="light"] .hero-zoom-btn {
+    background: rgba(28, 22, 19, 0.74) !important;
+    color: #fff !important;
+    border-color: rgba(255, 255, 255, 0.35) !important;
 }
 
 .view-recipe-modal-content.has-hero .close-btn {
@@ -4254,6 +4282,395 @@ mark.search-highlight {
     .suggestions-craving-row .btn {
         width: 100%;
         justify-content: center;
+    }
+}
+
+/* ========================================= */
+/* SÉLECTION, RECHERCHE & ÉDITION DE PHOTOS  */
+/* ========================================= */
+.url-photo-picker-banner {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.1), rgba(245, 158, 11, 0.08));
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    border-radius: var(--radius-md);
+    padding: 0.9rem 1rem;
+    margin-bottom: 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+    animation: fadeIn 0.25s ease;
+}
+
+[data-theme="light"] .url-photo-picker-banner {
+    background: linear-gradient(135deg, #fff1f2, #fffbeb);
+    border-color: #fda4af;
+}
+
+.url-photo-picker-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-heading);
+}
+
+.url-photo-picker-header > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    line-height: 1.35;
+}
+
+.url-photo-picker-header > span i {
+    color: var(--accent);
+}
+
+.url-photo-picker-header .icon-control-btn {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    justify-content: center;
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
+.photo-picker-hint {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+.photo-auto-search-box {
+    margin-top: 0.85rem;
+    padding: 1rem;
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    border: 1px solid var(--glass-border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+[data-theme="light"] .photo-auto-search-box {
+    background: #f9f4ec;
+    border-color: #e2d8cb;
+}
+
+.photo-auto-search-header {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-heading);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.photo-auto-search-header > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.photo-search-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.photo-search-actions .btn {
+    flex: 1 1 180px;
+    justify-content: center;
+    padding: 0.52rem 0.85rem;
+    font-size: 0.84rem;
+}
+
+.photo-search-row,
+.photo-direct-url-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: stretch;
+}
+
+.photo-search-row input,
+.photo-direct-url-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.55rem 0.8rem;
+    font-size: 0.88rem;
+}
+
+.photo-search-row .btn,
+.photo-direct-url-row .btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.84rem;
+}
+
+.photo-search-status {
+    padding: 0.6rem 0.85rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.84rem;
+    line-height: 1.4;
+    background: var(--surface-elevated);
+    border: 1px solid var(--glass-border);
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.photo-search-status.loading {
+    background: var(--badge-amber-bg);
+    border-color: var(--badge-amber-border);
+    color: var(--badge-amber-text);
+}
+
+.photo-search-status.success {
+    background: var(--badge-emerald-bg);
+    border-color: var(--badge-emerald-border);
+    color: var(--badge-emerald-text);
+}
+
+.photo-search-status.error {
+    background: var(--badge-rose-bg);
+    border-color: var(--badge-rose-border);
+    color: var(--badge-rose-text);
+}
+
+.photo-candidates-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 0.6rem;
+}
+
+.photo-candidate-card {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    border: 2px solid var(--glass-border);
+    background: var(--surface-elevated);
+    cursor: pointer;
+    padding: 0;
+    display: block;
+    width: 100%;
+    transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.photo-candidate-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.25s ease;
+}
+
+.photo-candidate-card:hover {
+    border-color: var(--accent-soft);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.24);
+}
+
+.photo-candidate-card:hover img {
+    transform: scale(1.04);
+}
+
+.photo-candidate-card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-glow), 0 6px 16px var(--accent-glow);
+}
+
+[data-theme="light"] .photo-candidate-card {
+    background: #efe8de;
+    border-color: #d6cabd;
+}
+
+[data-theme="light"] .photo-candidate-card:hover {
+    border-color: var(--accent);
+    box-shadow: 0 6px 14px rgba(42, 34, 29, 0.16);
+}
+
+[data-theme="light"] .photo-candidate-card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.photo-selected-badge {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    padding: 0.18rem 0.48rem;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.2;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+}
+
+.photo-candidate-source {
+    position: absolute;
+    top: 5px;
+    left: 5px;
+    padding: 0.12rem 0.38rem;
+    border-radius: 6px;
+    background: rgba(17, 15, 22, 0.72);
+    color: #f7f4ef;
+    font-size: 0.62rem;
+    font-weight: 600;
+    backdrop-filter: blur(4px);
+    pointer-events: none;
+    max-width: calc(100% - 10px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Badges et actions sur les miniatures d'aperçu */
+.cover-badge-mini {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 0.15rem 0.45rem;
+    border-radius: 999px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+    color: #ffffff;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38);
+    pointer-events: none;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+}
+
+.preview-thumb-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    width: 100%;
+    padding-top: 0.15rem;
+}
+
+.set-cover-btn,
+.replace-preview-btn {
+    flex: 1 1 auto;
+    min-height: 28px;
+    padding: 0.22rem 0.48rem;
+    border-radius: 7px;
+    border: 1px solid var(--glass-border);
+    background: var(--surface-card);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.set-cover-btn:hover {
+    background: var(--badge-amber-bg);
+    border-color: var(--gold);
+    color: var(--badge-amber-text);
+}
+
+.replace-preview-btn:hover {
+    background: var(--hover-bg);
+    border-color: var(--accent);
+    color: var(--accent-soft);
+}
+
+[data-theme="light"] .set-cover-btn,
+[data-theme="light"] .replace-preview-btn {
+    background: #ffffff;
+    border-color: #d6cabd;
+    color: var(--text-main);
+}
+
+[data-theme="light"] .set-cover-btn:hover {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
+}
+
+[data-theme="light"] .replace-preview-btn:hover {
+    background: #fff1f2;
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+@media (max-width: 768px) {
+    .photo-candidates-grid {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.5rem;
+    }
+
+    .photo-search-row,
+    .photo-direct-url-row {
+        flex-wrap: wrap;
+    }
+
+    .photo-search-row .btn,
+    .photo-direct-url-row .btn {
+        min-height: 44px;
+        flex: 1 1 100%;
+        justify-content: center;
+    }
+
+    .photo-search-actions .btn {
+        min-height: 42px;
+        flex: 1 1 100%;
+    }
+
+    .url-photo-picker-header .icon-control-btn {
+        width: 38px;
+        height: 38px;
+    }
+
+    .set-cover-btn,
+    .replace-preview-btn {
+        min-height: 36px;
+        min-width: 36px;
+        padding: 0.3rem 0.55rem;
+        font-size: 0.78rem;
+    }
+
+    .hero-photo-edit-btn,
+    .hero-zoom-btn {
+        padding: 0.42rem 0.7rem;
+        font-size: 0.78rem;
+        bottom: 0.65rem;
+    }
+
+    .hero-photo-edit-btn {
+        left: 0.65rem;
+    }
+
+    .hero-zoom-btn {
+        right: 0.65rem;
+    }
+}
+
+@media (max-width: 420px) {
+    .photo-candidates-grid {
+        grid-template-columns: repeat(2, 1fr);
     }
 }
 
