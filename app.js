@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=29', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=30', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -235,10 +235,9 @@ let activePlannerPickSlot = null; // { dayKey, mealKey }
 let activePlannerPickFilter = 'all';
 let plannerAssignRecipePending = null; // recipe object when adding from card/view
 
-// Variables Vitrine « À la Une », Carnets thématiques & Carnet familial (#1-#2-#3)
+// Variables Carnets thématiques & Carnet familial
 const CARNET_META_KEY = 'anne_carnet_meta_v1';
 const CARNET_META_ROW_TITLE = '__ANNE_CARNET_META__';
-const SPOTLIGHT_HIDDEN_KEY = 'anne_spotlight_hidden';
 const COLLECTION_EMOJIS = ['🎄', '🧒', '👵', '🍽️', '☀️', '❄️', '⚡', '🎂', '🥗', '🍲', '🥂', '❤️'];
 let carnetMeta = {
     version: 1,
@@ -248,7 +247,6 @@ let carnetMeta = {
     notes: {}
 };
 let activeCollectionId = null; // null | 'smart_quick' | 'smart_top' | collection.id
-let featuredSpotlightRecipeId = null;
 let carnetCloudSaveTimer = null;
 let editingCollectionId = null;
 let assigningRecipeId = null;
@@ -317,7 +315,6 @@ function initApp() {
     setupPwaInstallation();
     setupNavigationAndModals();
     setupCompactStickyHeader();
-    setupSpotlightControls();
     setupCollectionsUI();
     setupScannerStudio();
     setupRecipeForm();
@@ -6191,7 +6188,6 @@ function renderRecipes() {
 
     updateCategoryCountsUI();
     renderCollectionsShelf();
-    renderFeaturedSpotlight();
     applyViewMode(currentViewMode, false);
 
     const searchTerm = (searchInput ? searchInput.value : '').toLowerCase().trim();
@@ -9464,7 +9460,7 @@ function showToast(message, type = 'info') {
 }
 
 /* ============================================================ */
-/* 12. VITRINE « À LA UNE », CARNETS & CARNET FAMILIAL D'ANNE   */
+/* 12. CARNETS THÉMATIQUES & CARNET FAMILIAL D'ANNE             */
 /* ============================================================ */
 
 function getDefaultSeedCollections() {
@@ -9881,184 +9877,6 @@ async function uploadResultPhotoForRecipe(recipeId, file) {
         reader.onerror = () => reject(new Error('Lecture de la photo impossible.'));
         reader.readAsDataURL(compressedBlob);
     });
-}
-
-/* --- 12.1 VITRINE « À LA UNE » --- */
-function isSpotlightHiddenByUser() {
-    try {
-        return localStorage.getItem(SPOTLIGHT_HIDDEN_KEY) === '1';
-    } catch {
-        return false;
-    }
-}
-
-function setSpotlightHiddenByUser(hidden) {
-    try {
-        localStorage.setItem(SPOTLIGHT_HIDDEN_KEY, hidden ? '1' : '0');
-    } catch { }
-}
-
-function pickSpotlightRecipe(excludeId = null, deterministic = false) {
-    if (!Array.isArray(currentRecipes) || currentRecipes.length === 0) return null;
-
-    // Prioriser les recettes visuelles / appréciées / favorites
-    const preferred = currentRecipes.filter(r => {
-        const imgs = getRecipeImages(r);
-        const entry = getRecipeNoteEntry(r.id);
-        return imgs.length > 0 || favoriteRecipeIds.has(String(r.id)) || entry.rating >= 4;
-    });
-
-    let pool = preferred.length >= 2 ? preferred : currentRecipes;
-    if (excludeId && pool.length > 1) {
-        pool = pool.filter(r => String(r.id) !== String(excludeId));
-    }
-    if (pool.length === 0) pool = currentRecipes;
-
-    if (deterministic) {
-        const now = new Date();
-        const dayKey = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
-        return pool[dayKey % pool.length];
-    }
-
-    return pool[Math.floor(Math.random() * pool.length)];
-}
-
-function renderFeaturedSpotlight() {
-    const section = document.getElementById('featuredSpotlightSection');
-    const collapsedBar = document.getElementById('spotlightCollapsedBar');
-    if (!section || !collapsedBar) return;
-
-    const searchTerm = (document.getElementById('searchInput')?.value || '').trim();
-    const filterType = document.getElementById('typeFilter')?.value || 'all';
-    const hasFilter = Boolean(searchTerm || filterType !== 'all' || favFilterOnly || scanFilterOnly || activeCollectionId);
-
-    if (hasFilter || currentRecipes.length === 0) {
-        section.classList.add('hidden');
-        collapsedBar.classList.add('hidden');
-        return;
-    }
-
-    if (isSpotlightHiddenByUser()) {
-        section.classList.add('hidden');
-        collapsedBar.classList.remove('hidden');
-        return;
-    }
-
-    collapsedBar.classList.add('hidden');
-
-    let recipe = featuredSpotlightRecipeId
-        ? currentRecipes.find(r => String(r.id) === String(featuredSpotlightRecipeId))
-        : null;
-    if (!recipe) {
-        recipe = pickSpotlightRecipe(null, true);
-        featuredSpotlightRecipeId = recipe ? String(recipe.id) : null;
-    }
-    if (!recipe) {
-        section.classList.add('hidden');
-        return;
-    }
-
-    const images = getRecipeImages(recipe);
-    const coverUrl = images.length > 0 ? sanitizeImageUrl(images[0]) : '';
-    const isScan = (recipe.keywords && recipe.keywords.some(k => k.toLowerCase().includes('scan') || k.toLowerCase().includes('manuscrit'))) ||
-        (!recipe.content && images.length > 0);
-    const meta = extractRecipeCardMeta(recipe);
-    const noteEntry = getRecipeNoteEntry(recipe.id);
-    const isFav = favoriteRecipeIds.has(String(recipe.id));
-
-    const typeLabels = {
-        entree: '🥗 Entrée',
-        plat: '🍲 Plat principal',
-        dessert: '🍰 Dessert',
-        boisson: '🍹 Boisson'
-    };
-
-    let snippet = '';
-    if (noteEntry.note && noteEntry.note.trim()) {
-        snippet = `« ${noteEntry.note.trim().replace(/\s+/g, ' ').slice(0, 150)}${noteEntry.note.trim().length > 150 ? '…' : ''} »`;
-    } else if (recipe.content && !/^Recette conservée au format scan manuscrit/i.test(recipe.content.trim())) {
-        const cleaned = recipe.content.replace(/INGR[ÉE]DIENTS[^:\n]*:/i, '').replace(/\s+/g, ' ').trim();
-        snippet = cleaned.slice(0, 140) + (cleaned.length > 140 ? '…' : '');
-    } else if (isScan) {
-        snippet = 'Recette manuscrite authentique issue du carnet familial d\'Anne.';
-    }
-
-    const pills = [];
-    if (meta.duration) pills.push(`<span class="spotlight-meta-pill"><i class="fa-regular fa-clock"></i> ${escapeHtml(meta.duration)}</span>`);
-    if (meta.temperature) pills.push(`<span class="spotlight-meta-pill temp">🔥 ${escapeHtml(meta.temperature)}</span>`);
-    else if (meta.noOven) pills.push(`<span class="spotlight-meta-pill eco">Sans four</span>`);
-    if (meta.ingredientCount) pills.push(`<span class="spotlight-meta-pill"><i class="fa-solid fa-basket-shopping"></i> ${meta.ingredientCount} ingr.</span>`);
-    if (noteEntry.rating > 0) pills.push(`<span class="spotlight-meta-pill gold">${'★'.repeat(noteEntry.rating)}${'☆'.repeat(5 - noteEntry.rating)} ${noteEntry.rating}/5</span>`);
-    if (noteEntry.cookedCount > 0) pills.push(`<span class="spotlight-meta-pill eco">🍳 Fait ${noteEntry.cookedCount}×</span>`);
-
-    const bgStyle = coverUrl
-        ? `background-image: linear-gradient(110deg, rgba(17,15,22,0.92) 0%, rgba(17,15,22,0.74) 55%, rgba(17,15,22,0.45) 100%), url('${coverUrl}');`
-        : '';
-
-    section.classList.remove('hidden');
-    section.innerHTML = `
-        <article class="spotlight-card ${coverUrl ? 'has-cover' : `cat-${['entree', 'plat', 'dessert', 'boisson'].includes(recipe.type) ? recipe.type : 'plat'}`}" ${bgStyle ? `style="${bgStyle}"` : ''}>
-            <button type="button" id="spotlightCollapseBtn" class="spotlight-collapse-btn" title="Masquer « À la Une »" aria-label="Masquer la vitrine À la Une">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-            <div class="spotlight-body">
-                <div class="spotlight-badges">
-                    <span class="spotlight-badge-featured"><i class="fa-solid fa-wand-magic-sparkles"></i> À la Une${isFav ? ' • Favori' : ''}</span>
-                    <span class="spotlight-badge-sub">${escapeHtml(typeLabels[recipe.type] || 'Recette')}</span>
-                    ${isScan ? '<span class="spotlight-badge-sub"><i class="fa-solid fa-feather-pointed"></i> Manuscrit</span>' : ''}
-                </div>
-                <h2 class="spotlight-title">${escapeHtml(recipe.title)}</h2>
-                ${snippet ? `<p class="spotlight-snippet">${escapeHtml(snippet)}</p>` : ''}
-                ${pills.length > 0 ? `<div class="spotlight-meta-row">${pills.join('')}</div>` : ''}
-            </div>
-            <div class="spotlight-actions">
-                <button type="button" id="spotlightCookBtn" class="btn primary-btn spotlight-btn-main">
-                    <i class="fa-solid fa-fire-burner"></i> Cuisiner
-                </button>
-                <button type="button" id="spotlightOpenBtn" class="btn spotlight-btn-ghost">
-                    <i class="fa-solid fa-book-open"></i> Ouvrir
-                </button>
-                <button type="button" id="spotlightShuffleBtn" class="btn spotlight-btn-ghost" title="Proposer une autre recette à la Une" aria-label="Autre recette à la Une">
-                    <i class="fa-solid fa-dice"></i> Autre
-                </button>
-            </div>
-        </article>
-    `;
-
-    document.getElementById('spotlightCollapseBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setSpotlightHiddenByUser(true);
-        renderFeaturedSpotlight();
-    });
-    document.getElementById('spotlightCookBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        startCookMode(recipe);
-    });
-    document.getElementById('spotlightOpenBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openViewModal(recipe);
-    });
-    document.getElementById('spotlightShuffleBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const next = pickSpotlightRecipe(recipe.id, false);
-        featuredSpotlightRecipeId = next ? String(next.id) : null;
-        renderFeaturedSpotlight();
-    });
-    section.querySelector('.spotlight-card')?.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
-        openViewModal(recipe);
-    });
-}
-
-function setupSpotlightControls() {
-    const restoreBtn = document.getElementById('toggleSpotlightBtn');
-    if (restoreBtn && !restoreBtn.dataset.bound) {
-        restoreBtn.dataset.bound = '1';
-        restoreBtn.addEventListener('click', () => {
-            setSpotlightHiddenByUser(false);
-            renderFeaturedSpotlight();
-        });
-    }
 }
 
 /* --- 12.2 ÉTAGÈRE « MES CARNETS » (COLLECTIONS) --- */
