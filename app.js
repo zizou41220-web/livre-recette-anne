@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=28', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=29', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -397,10 +397,10 @@ function updateNetworkStatusUI() {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     indicator.classList.toggle('offline', !isOnline);
     if (isOnline) {
-        indicator.innerHTML = '<i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone &amp; PC';
+        indicator.innerHTML = '<i class="fa-solid fa-cloud-check"></i> Synchronisé';
         indicator.title = 'Synchronisation active via le cloud Supabase';
     } else {
-        indicator.innerHTML = '<i class="fa-solid fa-wifi"></i> Mode hors-ligne (lecture locale)';
+        indicator.innerHTML = '<i class="fa-solid fa-wifi"></i> Hors-ligne';
         indicator.title = 'Connexion absente : consultation du cache local';
     }
 }
@@ -868,8 +868,7 @@ function normalizeRecipeUrl(rawUrl) {
 /* ============================================================ */
 function setupPwaInstallation() {
     const installBtn = document.getElementById('installPwaBtn');
-    const mobInstallBtn = document.getElementById('mobInstallPwaBtn');
-    const installBtns = [installBtn, mobInstallBtn].filter(Boolean);
+    const installBtns = [installBtn].filter(Boolean);
 
     const setInstallBtnsVisible = (visible) => {
         installBtns.forEach(btn => btn.classList.toggle('hidden', !visible));
@@ -902,7 +901,6 @@ function setupPwaInstallation() {
 
 function setupDeviceSyncModal() {
     const deviceBtn = document.getElementById('deviceSyncBtn');
-    const mobDeviceQuickBtn = document.getElementById('mobDeviceQuickBtn');
     const deviceModal = document.getElementById('deviceModal');
     const closeBtn = document.querySelector('.device-close-btn');
     const qrImg = document.getElementById('qrCodeImg');
@@ -968,7 +966,6 @@ function setupDeviceSyncModal() {
     };
 
     if (deviceBtn) deviceBtn.addEventListener('click', openDeviceModal);
-    if (mobDeviceQuickBtn) mobDeviceQuickBtn.addEventListener('click', openDeviceModal);
 
     if (useWifiIpBtn) {
         useWifiIpBtn.addEventListener('click', () => {
@@ -1042,11 +1039,65 @@ function closeRecipeModal() {
     syncBodyModalLock();
 }
 
+function setupMoreMenuPopover() {
+    const toggleBtn = document.getElementById('openMoreMenuBtn');
+    const popover = document.getElementById('moreMenuPopover');
+    if (!toggleBtn || !popover) return;
+
+    const closeMenu = () => {
+        if (popover.classList.contains('hidden')) return;
+        popover.classList.add('hidden');
+        toggleBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    const toggleMenu = (e) => {
+        e.stopPropagation();
+        const willOpen = popover.classList.contains('hidden');
+        popover.classList.toggle('hidden', !willOpen);
+        toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    };
+
+    toggleBtn.addEventListener('click', toggleMenu);
+
+    popover.querySelectorAll('.more-menu-item').forEach(item => {
+        item.addEventListener('click', () => {
+            closeMenu();
+        });
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.more-menu-wrap')) {
+            closeMenu();
+        }
+    });
+}
+
+function closeMoreMenuPopover() {
+    const toggleBtn = document.getElementById('openMoreMenuBtn');
+    const popover = document.getElementById('moreMenuPopover');
+    if (popover) popover.classList.add('hidden');
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+}
+
+function syncCreateModeChooser(activeTabId) {
+    const manualBtn = document.getElementById('createChoiceManualBtn');
+    const scanBtn = document.getElementById('createChoiceScanBtn');
+    const urlBtn = document.getElementById('createChoiceUrlBtn');
+    const setActive = (btn, isActive) => {
+        if (!btn) return;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    };
+    setActive(manualBtn, activeTabId === 'text-tab');
+    setActive(scanBtn, activeTabId === 'image-tab');
+    setActive(urlBtn, activeTabId === 'url-tab');
+}
+
 function setupNavigationAndModals() {
+    setupMoreMenuPopover();
+
     const addBtn = document.getElementById('addRecipeBtn');
     const mobAddBtn = document.getElementById('mobAddBtn');
-    const openScannerBtn = document.getElementById('openScannerBtn');
-    const mobScanBtn = document.getElementById('mobScanBtn');
     const mobHomeBtn = document.getElementById('mobHomeBtn');
 
     const recipeModal = document.getElementById('recipeModal');
@@ -1066,8 +1117,9 @@ function setupNavigationAndModals() {
     if (openAiBtn) openAiBtn.addEventListener('click', openAiSettingsModal);
     if (aiCloseBtn) aiCloseBtn.addEventListener('click', closeAiSettingsModal);
 
-    // Ouverture formulaire ajout
+    // Ouverture formulaire ajout (point d'entrée unique « Créer une recette »)
     const openNewRecipe = () => {
+        closeMoreMenuPopover();
         resetRecipeForm();
         recipeModal.classList.remove('hidden');
         syncBodyModalLock();
@@ -1075,20 +1127,36 @@ function setupNavigationAndModals() {
     if (addBtn) addBtn.addEventListener('click', openNewRecipe);
     if (mobAddBtn) mobAddBtn.addEventListener('click', openNewRecipe);
 
-    // Ouverture scanner depuis la barre principale
-    const openScanner = () => {
-        scannerLaunchedFromForm = false;
-        editingRecipeId = null;
-        resetScannerStudio();
-        updateAiKeyStatusUI();
-        scannerModal.classList.remove('hidden');
-        syncBodyModalLock();
-    };
-    if (openScannerBtn) openScannerBtn.addEventListener('click', openScanner);
-    if (mobScanBtn) mobScanBtn.addEventListener('click', openScanner);
+    // Choix rapides dans la modale « Créer une recette »
+    const createChoiceManualBtn = document.getElementById('createChoiceManualBtn');
+    const createChoiceScanBtn = document.getElementById('createChoiceScanBtn');
+    const createChoiceUrlBtn = document.getElementById('createChoiceUrlBtn');
 
-    // Raccourcis accueil mobile
-    // Raccourcis accueil mobile
+    if (createChoiceManualBtn) {
+        createChoiceManualBtn.addEventListener('click', () => {
+            switchFormTab('text-tab');
+            document.getElementById('recipeTitle')?.focus();
+        });
+    }
+    if (createChoiceScanBtn) {
+        createChoiceScanBtn.addEventListener('click', () => {
+            scannerLaunchedFromForm = false;
+            editingRecipeId = null;
+            recipeModal?.classList.add('hidden');
+            resetScannerStudio();
+            updateAiKeyStatusUI();
+            scannerModal?.classList.remove('hidden');
+            syncBodyModalLock();
+        });
+    }
+    if (createChoiceUrlBtn) {
+        createChoiceUrlBtn.addEventListener('click', () => {
+            switchFormTab('url-tab');
+            document.getElementById('recipeUrl')?.focus();
+        });
+    }
+
+    // Raccourci accueil mobile
     if (mobHomeBtn) {
         mobHomeBtn.addEventListener('click', () => {
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1106,30 +1174,10 @@ function setupNavigationAndModals() {
         });
     }
 
-    const mobFavBtn = document.getElementById('mobFavBtn');
-    if (mobFavBtn) {
-        mobFavBtn.addEventListener('click', () => {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-            favFilterOnly = true;
-            scanFilterOnly = false;
-            document.getElementById('filterFavOnlyBtn')?.classList.add('active');
-            document.getElementById('filterScanOnlyBtn')?.classList.remove('active');
-            setActiveMobileNav('mobFavBtn');
-            setActiveCategoryFilter('all');
-        });
-    }
-
     const mobGroceryBtn = document.getElementById('mobGroceryBtn');
     if (mobGroceryBtn) {
         mobGroceryBtn.addEventListener('click', () => {
             openGroceryModal();
-        });
-    }
-
-    const mobAiBtn = document.getElementById('mobAiBtn');
-    if (mobAiBtn) {
-        mobAiBtn.addEventListener('click', () => {
-            openAiSettingsModal();
         });
     }
 
@@ -1230,6 +1278,11 @@ function setupNavigationAndModals() {
         if (collectionModal && !collectionModal.classList.contains('hidden')) {
             collectionModal.classList.add('hidden');
             syncBodyModalLock();
+            return;
+        }
+        const moreMenuPopover = document.getElementById('moreMenuPopover');
+        if (moreMenuPopover && !moreMenuPopover.classList.contains('hidden')) {
+            closeMoreMenuPopover();
             return;
         }
         if (document.querySelector('.card-action-menu:not(.hidden)')) {
@@ -2200,18 +2253,6 @@ function updateAiKeyStatusUI() {
             headerBadge.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête';
         } else {
             headerBadge.textContent = 'IA Gemini';
-        }
-    }
-
-    // Badge navigation mobile
-    const mobAiBadge = document.getElementById('mobAiBadgeText');
-    if (mobAiBadge) {
-        if (hasServerKey) {
-            mobAiBadge.innerHTML = '<i class="fa-solid fa-shield-halved" style="color:#6ee7b7;"></i> IA Sûre';
-        } else if (hasKey) {
-            mobAiBadge.innerHTML = '<i class="fa-solid fa-circle-check" style="color:#6ee7b7;"></i> IA Prête';
-        } else {
-            mobAiBadge.textContent = 'IA Gemini';
         }
     }
 
@@ -5728,6 +5769,7 @@ function switchFormTab(tabId) {
 
     tabBtns.forEach(b => b.classList.toggle('active', b.dataset.tab === tabId));
     tabContents.forEach(c => c.classList.toggle('active', c.id === tabId));
+    syncCreateModeChooser(tabId);
 }
 
 function resetRecipeForm() {
@@ -5744,7 +5786,9 @@ function resetRecipeForm() {
     photoReplaceTarget = null;
 
     document.getElementById('recipeForm').reset();
-    document.getElementById('modalTitle').textContent = "Ajouter une recette";
+    document.getElementById('modalTitle').textContent = "Créer une recette";
+    const modeChooser = document.getElementById('createModeChooser');
+    if (modeChooser) modeChooser.classList.remove('hidden');
     const banner = document.getElementById('aiSuccessBanner');
     if (banner) banner.classList.add('hidden');
     const formProg = document.getElementById('formAiProgress');
@@ -7262,6 +7306,8 @@ function openEditModal(recipe) {
     photoReplaceTarget = null;
 
     document.getElementById('modalTitle').textContent = "Modifier la recette";
+    const modeChooser = document.getElementById('createModeChooser');
+    if (modeChooser) modeChooser.classList.add('hidden');
     document.getElementById('recipeTitle').value = recipe.title;
     document.getElementById('recipeType').value = recipe.type;
     document.getElementById('recipeKeywords').value = recipe.keywords ? recipe.keywords.join(', ') : '';
@@ -7389,7 +7435,7 @@ function setupSearchAndFilters() {
         filterFavOnlyBtn.addEventListener('click', () => {
             favFilterOnly = !favFilterOnly;
             filterFavOnlyBtn.classList.toggle('active', favFilterOnly);
-            setActiveMobileNav(favFilterOnly ? 'mobFavBtn' : 'mobHomeBtn');
+            setActiveMobileNav('mobHomeBtn');
             renderRecipes();
         });
     }
@@ -7699,13 +7745,15 @@ function saveGroceryToStorage(syncCloud = true) {
 
 function updateGroceryCountBadge() {
     const uncheckedCount = groceryList.filter(item => !item.checked).length;
+    const badgeText = uncheckedCount > 99 ? '99+' : String(uncheckedCount);
     const badge = document.getElementById('groceryCountBadge');
     if (badge) {
-        badge.textContent = uncheckedCount;
+        badge.textContent = badgeText;
+        badge.classList.toggle('hidden', uncheckedCount === 0);
     }
     const mobBadge = document.getElementById('mobGroceryCountBadge');
     if (mobBadge) {
-        mobBadge.textContent = uncheckedCount > 99 ? '99+' : String(uncheckedCount);
+        mobBadge.textContent = badgeText;
         mobBadge.classList.toggle('hidden', uncheckedCount === 0);
     }
 }
@@ -10026,35 +10074,37 @@ function renderCollectionsShelf() {
             id: 'smart_quick',
             emoji: '⚡',
             name: 'Soirs pressés',
-            meta: `≤ 25 min • ${smartQuickCount}`,
+            countText: String(smartQuickCount),
+            tooltip: `Recettes prêtes en 25 min ou moins (${smartQuickCount})`,
             isSmart: true
         },
         {
             id: 'smart_top',
             emoji: '⭐',
             name: "Pépites d'Anne",
-            meta: `Favoris & 4★+ • ${smartTopCount}`,
+            countText: String(smartTopCount),
+            tooltip: `Favoris et notes 4★ et plus (${smartTopCount})`,
             isSmart: true
         },
         ...carnetMeta.collections.map(col => ({
             id: col.id,
             emoji: col.emoji,
             name: col.name,
-            meta: `${col.recipeIds.length} recette${col.recipeIds.length > 1 ? 's' : ''}`,
+            countText: String(col.recipeIds.length),
+            tooltip: `${col.recipeIds.length} recette${col.recipeIds.length > 1 ? 's' : ''}`,
             isSmart: false,
             raw: col
         }))
     ];
 
-    listEl.innerHTML = cards.map(item => {
+    const labelHtml = `<span class="collections-inline-label"><i class="fa-solid fa-book-bookmark" aria-hidden="true"></i> Carnets</span>`;
+    listEl.innerHTML = labelHtml + cards.map(item => {
         const isActive = activeCollectionId === item.id;
         return `
-            <div class="collection-card ${isActive ? 'active' : ''} ${item.isSmart ? 'is-smart' : ''}" data-col-id="${escapeHtml(item.id)}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
+            <div class="collection-card ${isActive ? 'active' : ''} ${item.isSmart ? 'is-smart' : ''}" data-col-id="${escapeHtml(item.id)}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(item.tooltip)}">
                 <span class="collection-card-emoji" aria-hidden="true">${escapeHtml(item.emoji)}</span>
-                <div class="collection-card-text">
-                    <div class="collection-card-name">${escapeHtml(item.name)}</div>
-                    <div class="collection-card-count">${escapeHtml(item.meta)}</div>
-                </div>
+                <span class="collection-card-name">${escapeHtml(item.name)}</span>
+                <span class="collection-card-count">${escapeHtml(item.countText)}</span>
                 ${!item.isSmart ? `<button type="button" class="collection-edit-btn" data-edit-col="${escapeHtml(item.id)}" title="Modifier le carnet ${escapeHtml(item.name)}" aria-label="Modifier le carnet ${escapeHtml(item.name)}"><i class="fa-solid fa-pen"></i></button>` : ''}
             </div>
         `;
@@ -10585,7 +10635,6 @@ function setupCompactStickyHeader() {
     const brandBtn = document.getElementById('compactBrandBtn');
     const compactSearch = document.getElementById('compactSearchInput');
     const mainSearch = document.getElementById('searchInput');
-    const compactScan = document.getElementById('compactScanBtn');
     const compactAdd = document.getElementById('compactAddBtn');
     const compactTheme = document.getElementById('compactThemeBtn');
     if (!bar) return;
@@ -10615,11 +10664,6 @@ function setupCompactStickyHeader() {
         });
     }
 
-    if (compactScan) {
-        compactScan.addEventListener('click', () => {
-            document.getElementById('openScannerBtn')?.click();
-        });
-    }
     if (compactAdd) {
         compactAdd.addEventListener('click', () => {
             document.getElementById('addRecipeBtn')?.click();
@@ -10922,8 +10966,17 @@ function getPlannerPlannedCount() {
 
 function updatePlannerCountBadge() {
     const count = getPlannerPlannedCount();
+    const badgeText = count > 99 ? '99+' : String(count);
     const badge = document.getElementById('plannerCountBadge');
-    if (badge) badge.textContent = String(count);
+    if (badge) {
+        badge.textContent = badgeText;
+        badge.classList.toggle('hidden', count === 0);
+    }
+    const mobBadge = document.getElementById('mobPlannerCountBadge');
+    if (mobBadge) {
+        mobBadge.textContent = badgeText;
+        mobBadge.classList.toggle('hidden', count === 0);
+    }
     const summary = document.getElementById('plannerPlannedSummary');
     if (summary) {
         summary.textContent = `${count} repas planifié${count > 1 ? 's' : ''}`;
@@ -11377,8 +11430,7 @@ function generateWeeklyGroceryFromPlanner() {
 function setupPlannerUI() {
     const openBtns = [
         document.getElementById('openPlannerBtn'),
-        document.getElementById('mobPlannerQuickBtn'),
-        document.getElementById('compactPlannerBtn')
+        document.getElementById('mobPlannerBtn')
     ];
     openBtns.forEach(btn => {
         if (btn && !btn.dataset.bound) {

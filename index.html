@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=28">
+    <link rel="stylesheet" href="style.css?v=29">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -36,14 +36,9 @@
                 <input type="text" id="compactSearchInput" placeholder="Rechercher une recette..." aria-label="Recherche rapide">
             </div>
             <div class="compact-actions">
-                <button type="button" id="compactPlannerBtn" class="icon-btn compact-icon-btn" title="Menu de la semaine (Semainier)" aria-label="Ouvrir le semainier">
-                    <i class="fa-solid fa-calendar-week"></i>
-                </button>
-                <button type="button" id="compactScanBtn" class="icon-btn compact-icon-btn" title="Scanner / Photo" aria-label="Scanner une recette">
-                    <i class="fa-solid fa-camera"></i>
-                </button>
-                <button type="button" id="compactAddBtn" class="icon-btn compact-icon-btn compact-primary-btn" title="Nouvelle recette" aria-label="Ajouter une recette">
-                    <i class="fa-solid fa-plus"></i>
+                <button type="button" id="compactAddBtn" class="icon-btn compact-icon-btn compact-primary-btn" title="Créer une recette" aria-label="Créer une recette">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                    <span>Créer</span>
                 </button>
                 <button type="button" id="compactThemeBtn" class="icon-btn compact-icon-btn" title="Changer le thème" aria-label="Changer le thème">
                     <i class="fa-solid fa-sun"></i>
@@ -55,62 +50,63 @@
     <div class="app-container">
         <!-- Header -->
         <header class="app-header">
-            <div class="header-top-row">
+            <div class="header-main-row">
                 <div class="header-brand">
                     <div class="brand-icon">
                         <img src="icon-192.png" alt="Logo Recettes Anne" class="header-logo-img">
                     </div>
                     <div>
                         <h1>Livre de recettes d'Anne</h1>
-                        <p class="subtitle">Carnet de cuisine familial & scans manuscrits • Smartphone & PC</p>
+                        <p class="subtitle">Carnet de cuisine familial</p>
                     </div>
                 </div>
-                <div class="header-quick-toggles">
-                    <button type="button" id="mobPlannerQuickBtn" class="icon-btn mobile-only-btn" title="Menu de la semaine (Semainier)" aria-label="Ouvrir le semainier">
+                <div class="header-primary-actions">
+                    <button type="button" id="openPlannerBtn" class="btn ghost-btn header-compact-btn desktop-only-btn" title="Planifier le menu de la semaine">
                         <i class="fa-solid fa-calendar-week"></i>
+                        <span>Semainier</span>
+                        <span id="plannerCountBadge" class="btn-count-pill hidden">0</span>
                     </button>
-                    <button type="button" id="mobInstallPwaBtn" class="icon-btn mobile-only-btn hidden" title="Installer l'application" aria-label="Installer l'application">
-                        <i class="fa-solid fa-download"></i>
+                    <button type="button" id="openGroceryBtn" class="btn ghost-btn header-compact-btn desktop-only-btn" title="Voir ma liste de courses">
+                        <i class="fa-solid fa-cart-shopping"></i>
+                        <span>Courses</span>
+                        <span id="groceryCountBadge" class="btn-count-pill hidden">0</span>
+                    </button>
+                    <button type="button" id="addRecipeBtn" class="btn primary-btn header-create-btn desktop-only-btn" title="Créer une recette (rédiger, scanner ou lien web)">
+                        <i class="fa-solid fa-plus"></i>
+                        <span>Créer une recette</span>
                     </button>
                     <button type="button" id="themeToggleBtn" class="icon-btn" title="Passer au thème clair (Carnet Papier)" aria-label="Changer le thème d'affichage">
                         <i class="fa-solid fa-sun"></i>
                     </button>
-                    <button type="button" id="mobDeviceQuickBtn" class="icon-btn mobile-only-btn" title="Partager sur Smartphone / QR Code" aria-label="Partager sur Smartphone et QR Code">
-                        <i class="fa-solid fa-qrcode"></i>
-                    </button>
+                    <div class="more-menu-wrap">
+                        <button type="button" id="openMoreMenuBtn" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="moreMenuPopover" title="Réglages et synchronisation" aria-label="Réglages et synchronisation">
+                            <i class="fa-solid fa-gear"></i>
+                        </button>
+                        <div id="moreMenuPopover" class="more-menu-popover hidden" role="menu">
+                            <button type="button" id="openAiSettingsBtn" class="more-menu-item" role="menuitem" title="Configurer l'IA Google Gemini (lecture manuscrite)">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                <span id="headerAiBadge">IA Gemini</span>
+                            </button>
+                            <button type="button" id="deviceSyncBtn" class="more-menu-item" role="menuitem" title="Utiliser sur Smartphone et PC">
+                                <i class="fa-solid fa-mobile-screen-button"></i>
+                                <span>Smartphone &amp; PC (QR)</span>
+                            </button>
+                            <button type="button" id="installPwaBtn" class="more-menu-item hidden" role="menuitem" title="Installer l'application sur cet appareil">
+                                <i class="fa-solid fa-download"></i>
+                                <span>Installer l'application</span>
+                            </button>
+                            <div class="more-menu-divider" role="separator"></div>
+                            <div class="more-menu-meta">
+                                <span class="app-version-badge" title="Version actuelle de l'application">
+                                    <i class="fa-solid fa-code-branch"></i> v29 Pro
+                                </span>
+                                <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
+                                    <i class="fa-solid fa-cloud-check"></i> Synchronisé
+                                </span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
-            </div>
-
-            <!-- Top Actions (Desktop / Tablet) -->
-            <div class="header-actions desktop-only-actions">
-                <button type="button" id="openPlannerBtn" class="btn ghost-btn" title="Planifier le menu de la semaine">
-                    <i class="fa-solid fa-calendar-week"></i>
-                    <span>Semainier (<span id="plannerCountBadge">0</span>)</span>
-                </button>
-                <button type="button" id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
-                    <i class="fa-solid fa-cart-shopping"></i>
-                    <span>Courses (<span id="groceryCountBadge">0</span>)</span>
-                </button>
-                <button type="button" id="openScannerBtn" class="btn scan-btn" title="Prendre une photo et rédiger ou scanner">
-                    <i class="fa-solid fa-camera"></i>
-                    <span>Scanner / Photo</span>
-                </button>
-                <button type="button" id="addRecipeBtn" class="btn primary-btn" title="Ajouter une recette manuellement">
-                    <i class="fa-solid fa-plus"></i>
-                    <span>Nouvelle Recette</span>
-                </button>
-                <button type="button" id="openAiSettingsBtn" class="btn ghost-btn" title="Configurer l'IA Google Gemini (lecture manuscrite)">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    <span id="headerAiBadge">IA Gemini</span>
-                </button>
-                <button type="button" id="deviceSyncBtn" class="btn ghost-btn" title="Utiliser sur Smartphone et PC">
-                    <i class="fa-solid fa-mobile-screen-button"></i>
-                    <span>Smartphone & PC</span>
-                </button>
-                <button type="button" id="installPwaBtn" class="btn install-btn hidden" title="Installer l'application sur cet appareil">
-                    <i class="fa-solid fa-download"></i>
-                    <span>Installer l'App</span>
-                </button>
             </div>
 
             <!-- Search & Filters -->
@@ -121,9 +117,9 @@
                         <input type="text" id="searchInput" aria-label="Rechercher une recette ou un ingrédient" placeholder="Rechercher une recette, un ingrédient (ex: chocolat, cannelle, pommes)...">
                         <button type="button" id="clearSearchBtn" class="clear-search hidden" title="Effacer la recherche" aria-label="Effacer la recherche">&times;</button>
                     </div>
-                    <button type="button" id="randomRecipeBtn" class="btn ghost-btn random-idea-btn" title="Tirer une recette au hasard pour ce soir" aria-label="Idée du jour : tirer une recette au hasard">
+                    <button type="button" id="randomRecipeBtn" class="btn ghost-btn random-idea-btn" title="Idée du jour : tirer une recette au hasard pour ce soir" aria-label="Idée du jour : tirer une recette au hasard">
                         <i class="fa-solid fa-dice"></i>
-                        <span>Idée du jour</span>
+                        <span class="hide-sm">Hasard</span>
                     </button>
                     <button type="button" id="openSuggestionsBtn" class="btn suggestions-launch-btn" title="Proposer de nouvelles recettes inspirées de votre carnet">
                         <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -159,19 +155,6 @@
             </div>
         </header>
 
-        <!-- Stats / Recipe count badge -->
-        <div class="status-bar">
-            <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
-            <div class="status-bar-right">
-                <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v28 Pro
-                </span>
-                <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
-                    <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
-                </span>
-            </div>
-        </div>
-
         <!-- Vitrine éditoriale « À la Une » -->
         <div id="spotlightCollapsedBar" class="spotlight-collapsed-bar hidden">
             <button type="button" id="toggleSpotlightBtn" class="spotlight-restore-pill" title="Afficher la recette à la Une">
@@ -184,45 +167,44 @@
         </section>
 
         <!-- Étagère « Mes Carnets » (Collections thématiques) -->
-        <section id="collectionsShelfSection" class="collections-shelf-section" aria-label="Mes carnets thématiques">
-            <div class="collections-shelf-header">
-                <span class="collections-shelf-title">
-                    <i class="fa-solid fa-book-bookmark" aria-hidden="true"></i> Mes Carnets
-                </span>
-                <button type="button" id="createCollectionBtn" class="collections-add-btn" title="Créer un nouveau carnet thématique">
-                    <i class="fa-solid fa-plus" aria-hidden="true"></i> Nouveau carnet
-                </button>
-            </div>
+        <section id="collectionsShelfSection" class="collections-shelf-section collections-shelf-compact" aria-label="Mes carnets thématiques">
             <div id="collectionsShelfList" class="collections-shelf-list" role="group" aria-label="Filtrer par carnet thématique">
                 <!-- Injecté via app.js -->
             </div>
+            <button type="button" id="createCollectionBtn" class="collections-add-btn" title="Créer un nouveau carnet thématique">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                <span>Carnet</span>
+            </button>
         </section>
 
-        <!-- Barre d'affichage et de tri des recettes -->
-        <div class="view-sort-bar" id="viewSortBar" aria-label="Affichage et tri des recettes">
-            <div class="view-mode-group" role="group" aria-label="Mode d'affichage">
-                <button type="button" id="viewModeMagazineBtn" class="view-mode-btn active" data-view-mode="magazine" aria-pressed="true" title="Vue Magazine">
-                    <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
-                    <span>Magazine</span>
-                </button>
-                <button type="button" id="viewModeGalleryBtn" class="view-mode-btn" data-view-mode="gallery" aria-pressed="false" title="Vue Galerie photo">
-                    <i class="fa-solid fa-images" aria-hidden="true"></i>
-                    <span>Galerie</span>
-                </button>
-                <button type="button" id="viewModeIndexBtn" class="view-mode-btn" data-view-mode="index" aria-pressed="false" title="Vue Index compact">
-                    <i class="fa-solid fa-list" aria-hidden="true"></i>
-                    <span>Index</span>
-                </button>
-            </div>
-            <div class="sort-select-wrap">
-                <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
-                <select id="recipeSortSelect" class="sort-select" aria-label="Trier les recettes">
-                    <option value="recent">Plus récentes</option>
-                    <option value="alpha">Ordre A → Z</option>
-                    <option value="fav">Favoris d'abord</option>
-                    <option value="rating">Mieux notées (★)</option>
-                    <option value="cooked">Plus cuisinées</option>
-                </select>
+        <!-- Barre unifiée compteur, affichage et tri des recettes -->
+        <div class="view-sort-bar catalog-toolbar" id="viewSortBar" aria-label="Affichage et tri des recettes">
+            <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
+            <div class="catalog-toolbar-controls">
+                <div class="view-mode-group" role="group" aria-label="Mode d'affichage">
+                    <button type="button" id="viewModeMagazineBtn" class="view-mode-btn active" data-view-mode="magazine" aria-pressed="true" title="Vue Magazine">
+                        <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
+                        <span>Magazine</span>
+                    </button>
+                    <button type="button" id="viewModeGalleryBtn" class="view-mode-btn" data-view-mode="gallery" aria-pressed="false" title="Vue Galerie photo">
+                        <i class="fa-solid fa-images" aria-hidden="true"></i>
+                        <span>Galerie</span>
+                    </button>
+                    <button type="button" id="viewModeIndexBtn" class="view-mode-btn" data-view-mode="index" aria-pressed="false" title="Vue Index compact">
+                        <i class="fa-solid fa-list" aria-hidden="true"></i>
+                        <span>Index</span>
+                    </button>
+                </div>
+                <div class="sort-select-wrap">
+                    <i class="fa-solid fa-arrow-down-wide-short" aria-hidden="true"></i>
+                    <select id="recipeSortSelect" class="sort-select" aria-label="Trier les recettes">
+                        <option value="recent">Plus récentes</option>
+                        <option value="alpha">Ordre A → Z</option>
+                        <option value="fav">Favoris d'abord</option>
+                        <option value="rating">Mieux notées (★)</option>
+                        <option value="cooked">Plus cuisinées</option>
+                    </select>
+                </div>
             </div>
         </div>
 
@@ -238,26 +220,19 @@
             <i class="fa-solid fa-utensils"></i>
             <span>Recettes</span>
         </button>
-        <button type="button" id="mobFavBtn" class="mob-nav-item" title="Favoris">
-            <i class="fa-solid fa-heart"></i>
-            <span>Favoris</span>
+        <button type="button" id="mobPlannerBtn" class="mob-nav-item" title="Menu de la semaine (Semainier)">
+            <i class="fa-solid fa-calendar-week"></i>
+            <span id="mobPlannerCountBadge" class="mob-badge hidden">0</span>
+            <span>Semainier</span>
         </button>
         <button type="button" id="mobGroceryBtn" class="mob-nav-item" title="Liste de courses">
             <i class="fa-solid fa-cart-shopping"></i>
             <span id="mobGroceryCountBadge" class="mob-badge hidden">0</span>
             <span>Courses</span>
         </button>
-        <button type="button" id="mobScanBtn" class="mob-nav-item highlight" title="Scanner ou Photographier une recette">
-            <i class="fa-solid fa-camera"></i>
-            <span>Scanner</span>
-        </button>
-        <button type="button" id="mobAddBtn" class="mob-nav-item" title="Ajouter une recette">
+        <button type="button" id="mobAddBtn" class="mob-nav-item highlight" title="Créer une recette">
             <i class="fa-solid fa-plus-circle"></i>
-            <span>Ajouter</span>
-        </button>
-        <button type="button" id="mobAiBtn" class="mob-nav-item" title="État de l'IA Google Gemini (Sync Smartphone)">
-            <i class="fa-solid fa-wand-magic-sparkles"></i>
-            <span id="mobAiBadgeText">IA Prête</span>
+            <span>Créer</span>
         </button>
     </nav>
 
@@ -524,7 +499,25 @@
     <div id="recipeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
         <div class="modal-content glass-panel form-modal-content">
             <button type="button" class="close-btn form-close-btn" aria-label="Fermer le formulaire">&times;</button>
-            <h2 id="modalTitle">Ajouter une recette</h2>
+            <h2 id="modalTitle">Créer une recette</h2>
+
+            <div id="createModeChooser" class="create-mode-chooser" role="group" aria-label="Choisir comment créer la recette">
+                <button type="button" id="createChoiceManualBtn" class="create-choice-btn active" aria-pressed="true">
+                    <i class="fa-solid fa-pen-nib" aria-hidden="true"></i>
+                    <span class="create-choice-title">Rédiger</span>
+                    <small>Écrire ou coller</small>
+                </button>
+                <button type="button" id="createChoiceScanBtn" class="create-choice-btn" aria-pressed="false">
+                    <i class="fa-solid fa-camera" aria-hidden="true"></i>
+                    <span class="create-choice-title">Photo / Scanner</span>
+                    <small>Manuscrit ou capture</small>
+                </button>
+                <button type="button" id="createChoiceUrlBtn" class="create-choice-btn" aria-pressed="false">
+                    <i class="fa-solid fa-link" aria-hidden="true"></i>
+                    <span class="create-choice-title">Lien web</span>
+                    <small>Marmiton, 750g...</small>
+                </button>
+            </div>
 
             <div id="aiSuccessBanner" class="ai-success-banner hidden">
                 <div class="ai-success-banner-body">
@@ -1259,6 +1252,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=28"></script>
+    <script src="app.js?v=29"></script>
 </body>
 </html>
