@@ -17,7 +17,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=27">
+    <link rel="stylesheet" href="style.css?v=28">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
@@ -36,6 +36,9 @@
                 <input type="text" id="compactSearchInput" placeholder="Rechercher une recette..." aria-label="Recherche rapide">
             </div>
             <div class="compact-actions">
+                <button type="button" id="compactPlannerBtn" class="icon-btn compact-icon-btn" title="Menu de la semaine (Semainier)" aria-label="Ouvrir le semainier">
+                    <i class="fa-solid fa-calendar-week"></i>
+                </button>
                 <button type="button" id="compactScanBtn" class="icon-btn compact-icon-btn" title="Scanner / Photo" aria-label="Scanner une recette">
                     <i class="fa-solid fa-camera"></i>
                 </button>
@@ -63,6 +66,9 @@
                     </div>
                 </div>
                 <div class="header-quick-toggles">
+                    <button type="button" id="mobPlannerQuickBtn" class="icon-btn mobile-only-btn" title="Menu de la semaine (Semainier)" aria-label="Ouvrir le semainier">
+                        <i class="fa-solid fa-calendar-week"></i>
+                    </button>
                     <button type="button" id="mobInstallPwaBtn" class="icon-btn mobile-only-btn hidden" title="Installer l'application" aria-label="Installer l'application">
                         <i class="fa-solid fa-download"></i>
                     </button>
@@ -77,6 +83,10 @@
 
             <!-- Top Actions (Desktop / Tablet) -->
             <div class="header-actions desktop-only-actions">
+                <button type="button" id="openPlannerBtn" class="btn ghost-btn" title="Planifier le menu de la semaine">
+                    <i class="fa-solid fa-calendar-week"></i>
+                    <span>Semainier (<span id="plannerCountBadge">0</span>)</span>
+                </button>
                 <button type="button" id="openGroceryBtn" class="btn ghost-btn" title="Voir ma liste de courses">
                     <i class="fa-solid fa-cart-shopping"></i>
                     <span>Courses (<span id="groceryCountBadge">0</span>)</span>
@@ -154,7 +164,7 @@
             <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v27 Pro
+                    <i class="fa-solid fa-code-branch"></i> v28 Pro
                 </span>
                 <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
@@ -845,6 +855,9 @@ PRÉPARATION :
             <div class="grocery-header-bar">
                 <h2 id="groceryModalTitle"><i class="fa-solid fa-cart-shopping accent-icon"></i> Ma Liste de Courses</h2>
                 <div class="grocery-actions-top">
+                    <button type="button" id="groceryOpenPlannerBtn" class="btn ghost-btn mini-btn" title="Ouvrir le menu de la semaine">
+                        <i class="fa-solid fa-calendar-week"></i> Semainier
+                    </button>
                     <button type="button" id="shareGroceryBtn" class="btn ghost-btn mini-btn" title="Partager la liste via WhatsApp, SMS...">
                         <i class="fa-solid fa-share-nodes"></i> Partager
                     </button>
@@ -862,6 +875,9 @@ PRÉPARATION :
                 <div class="grocery-view-toggle" role="group" aria-label="Organisation de la liste">
                     <button type="button" id="groceryViewAllBtn" class="grocery-view-btn active" data-grocery-view="all" aria-pressed="true">
                         <i class="fa-solid fa-list" aria-hidden="true"></i> Tous
+                    </button>
+                    <button type="button" id="groceryViewByAisleBtn" class="grocery-view-btn" data-grocery-view="by-aisle" aria-pressed="false">
+                        <i class="fa-solid fa-tags" aria-hidden="true"></i> Par rayon
                     </button>
                     <button type="button" id="groceryViewByRecipeBtn" class="grocery-view-btn" data-grocery-view="by-recipe" aria-pressed="false">
                         <i class="fa-solid fa-book-open" aria-hidden="true"></i> Par recette
@@ -1153,6 +1169,84 @@ PRÉPARATION :
         </div>
     </div>
 
+    <!-- ============================================== -->
+    <!-- MODAL 11 : SEMAINIER (MENU DE LA SEMAINE)      -->
+    <!-- ============================================== -->
+    <div id="plannerModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="plannerModalTitle">
+        <div class="modal-content glass-panel planner-modal-content">
+            <button type="button" id="plannerCloseBtn" class="close-btn" aria-label="Fermer le semainier">&times;</button>
+            <div class="planner-header-bar">
+                <div class="planner-title-group">
+                    <h2 id="plannerModalTitle"><i class="fa-solid fa-calendar-week accent-icon"></i> Menu de la Semaine</h2>
+                    <span id="plannerPlannedSummary" class="planner-summary-badge">0 repas planifié</span>
+                </div>
+                <div class="planner-header-actions">
+                    <button type="button" id="autoFillPlannerBtn" class="btn ghost-btn mini-btn" title="Remplir les créneaux vides avec des recettes de votre carnet">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Remplir avec mon carnet
+                    </button>
+                    <button type="button" id="sharePlannerBtn" class="btn ghost-btn mini-btn" title="Partager le menu de la semaine via WhatsApp, SMS...">
+                        <i class="fa-solid fa-share-nodes"></i> Partager
+                    </button>
+                    <button type="button" id="clearPlannerBtn" class="btn ghost-btn btn-danger-ghost mini-btn" title="Vider tout le semainier">
+                        <i class="fa-solid fa-trash"></i> Vider
+                    </button>
+                </div>
+            </div>
+
+            <div id="plannerAssignBanner" class="planner-assign-banner hidden" role="status" aria-live="polite">
+                <span id="plannerAssignBannerText">Touchez un créneau pour y placer la recette.</span>
+                <button type="button" id="cancelPlannerAssignBtn" class="btn ghost-btn mini-btn">Annuler</button>
+            </div>
+
+            <div id="plannerDaysGrid" class="planner-days-grid">
+                <!-- Injecté via app.js -->
+            </div>
+
+            <div class="planner-footer-bar">
+                <span id="plannerFooterHint" class="planner-footer-hint">
+                    <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone &amp; PC • Les ingrédients communs sont additionnés automatiquement.
+                </span>
+                <button type="button" id="plannerGenerateGroceryBtn" class="btn primary-btn planner-generate-btn">
+                    <i class="fa-solid fa-cart-plus"></i> Générer les courses de la semaine (par rayon)
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 12 : CHOISIR UN REPAS POUR UN CRÉNEAU    -->
+    <!-- ============================================== -->
+    <div id="plannerPickModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="plannerPickSlotTitle">
+        <div class="modal-content glass-panel planner-pick-modal-content">
+            <button type="button" id="plannerPickCloseBtn" class="close-btn" aria-label="Fermer la sélection de repas">&times;</button>
+            <h2 id="plannerPickSlotTitle"><i class="fa-solid fa-utensils accent-icon"></i> Choisir un repas</h2>
+
+            <form id="plannerCustomMealForm" class="planner-custom-form">
+                <input type="text" id="plannerCustomMealInput" maxlength="80" placeholder="Repas libre (ex: Restes, Restaurant, Pique-nique...)" aria-label="Saisir un repas libre">
+                <button type="submit" class="btn ghost-btn mini-btn">
+                    <i class="fa-solid fa-check"></i> Noter
+                </button>
+            </form>
+
+            <div class="planner-pick-search-wrap">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input type="text" id="plannerPickSearchInput" placeholder="Rechercher dans mon carnet..." aria-label="Rechercher une recette">
+            </div>
+
+            <div id="plannerPickFilterBar" class="planner-pick-filter-bar" role="group" aria-label="Filtrer les recettes">
+                <button type="button" class="planner-pick-pill active" data-pick-filter="all">Tout</button>
+                <button type="button" class="planner-pick-pill" data-pick-filter="plat">🍲 Plats</button>
+                <button type="button" class="planner-pick-pill" data-pick-filter="entree">🥗 Entrées</button>
+                <button type="button" class="planner-pick-pill" data-pick-filter="dessert">🍰 Desserts</button>
+                <button type="button" class="planner-pick-pill" data-pick-filter="fav">❤️ Favoris</button>
+            </div>
+
+            <div id="plannerPickRecipesList" class="planner-pick-list">
+                <!-- Injecté via app.js -->
+            </div>
+        </div>
+    </div>
+
     <!-- Bouton flottant Haut de page -->
     <button type="button" id="backToTopBtn" class="back-to-top-btn hidden" title="Remonter en haut de la page" aria-label="Remonter en haut">
         <i class="fa-solid fa-arrow-up"></i>
@@ -1165,6 +1259,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=27"></script>
+    <script src="app.js?v=28"></script>
 </body>
 </html>
