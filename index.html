@@ -17,13 +17,38 @@
     <link rel="icon" type="image/png" href="icon-192.png">
 
     <!-- Styles & Fonts -->
-    <link rel="stylesheet" href="style.css?v=26">
+    <link rel="stylesheet" href="style.css?v=27">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,600;1,600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body>
+    <!-- En-tête compact au défilement -->
+    <div id="compactStickyBar" class="compact-sticky-bar hidden" aria-hidden="true">
+        <div class="compact-sticky-inner">
+            <button type="button" id="compactBrandBtn" class="compact-brand-btn" title="Remonter en haut" aria-label="Remonter en haut du carnet">
+                <img src="icon-192.png" alt="Recettes Anne" class="compact-logo-img">
+                <span class="compact-brand-title">Recettes d'Anne</span>
+            </button>
+            <div class="compact-search-wrap">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input type="text" id="compactSearchInput" placeholder="Rechercher une recette..." aria-label="Recherche rapide">
+            </div>
+            <div class="compact-actions">
+                <button type="button" id="compactScanBtn" class="icon-btn compact-icon-btn" title="Scanner / Photo" aria-label="Scanner une recette">
+                    <i class="fa-solid fa-camera"></i>
+                </button>
+                <button type="button" id="compactAddBtn" class="icon-btn compact-icon-btn compact-primary-btn" title="Nouvelle recette" aria-label="Ajouter une recette">
+                    <i class="fa-solid fa-plus"></i>
+                </button>
+                <button type="button" id="compactThemeBtn" class="icon-btn compact-icon-btn" title="Changer le thème" aria-label="Changer le thème">
+                    <i class="fa-solid fa-sun"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+
     <div class="app-container">
         <!-- Header -->
         <header class="app-header">
@@ -129,13 +154,39 @@
             <span id="recipesCount" role="status" aria-live="polite"><i class="fa-solid fa-book"></i> Chargement...</span>
             <div class="status-bar-right">
                 <span class="app-version-badge" title="Version actuelle de l'application">
-                    <i class="fa-solid fa-code-branch"></i> v26 Pro
+                    <i class="fa-solid fa-code-branch"></i> v27 Pro
                 </span>
                 <span id="syncStatusIndicator" class="sync-indicator" role="status" aria-live="polite" title="Synchronisation active via le cloud Supabase">
                     <i class="fa-solid fa-cloud-check"></i> Synchronisé Smartphone & PC
                 </span>
             </div>
         </div>
+
+        <!-- Vitrine éditoriale « À la Une » -->
+        <div id="spotlightCollapsedBar" class="spotlight-collapsed-bar hidden">
+            <button type="button" id="toggleSpotlightBtn" class="spotlight-restore-pill" title="Afficher la recette à la Une">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                <span>Afficher « À la Une »</span>
+            </button>
+        </div>
+        <section id="featuredSpotlightSection" class="featured-spotlight-section hidden" aria-label="Recette à la Une">
+            <!-- Injecté via app.js -->
+        </section>
+
+        <!-- Étagère « Mes Carnets » (Collections thématiques) -->
+        <section id="collectionsShelfSection" class="collections-shelf-section" aria-label="Mes carnets thématiques">
+            <div class="collections-shelf-header">
+                <span class="collections-shelf-title">
+                    <i class="fa-solid fa-book-bookmark" aria-hidden="true"></i> Mes Carnets
+                </span>
+                <button type="button" id="createCollectionBtn" class="collections-add-btn" title="Créer un nouveau carnet thématique">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i> Nouveau carnet
+                </button>
+            </div>
+            <div id="collectionsShelfList" class="collections-shelf-list" role="group" aria-label="Filtrer par carnet thématique">
+                <!-- Injecté via app.js -->
+            </div>
+        </section>
 
         <!-- Barre d'affichage et de tri des recettes -->
         <div class="view-sort-bar" id="viewSortBar" aria-label="Affichage et tri des recettes">
@@ -159,6 +210,8 @@
                     <option value="recent">Plus récentes</option>
                     <option value="alpha">Ordre A → Z</option>
                     <option value="fav">Favoris d'abord</option>
+                    <option value="rating">Mieux notées (★)</option>
+                    <option value="cooked">Plus cuisinées</option>
                 </select>
             </div>
         </div>
@@ -1033,6 +1086,73 @@ PRÉPARATION :
         </div>
     </div>
 
+    <!-- ============================================== -->
+    <!-- MODAL 9 : CRÉER / MODIFIER UN CARNET           -->
+    <!-- ============================================== -->
+    <div id="collectionModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle">
+        <div class="modal-content glass-panel collection-modal-content">
+            <button type="button" id="collectionCloseBtn" class="close-btn" aria-label="Fermer la fenêtre de carnet">&times;</button>
+            <h2 id="collectionModalTitle"><i class="fa-solid fa-book-bookmark accent-icon"></i> Nouveau carnet</h2>
+            <p class="modal-desc">Regroupez vos recettes par thème (ex. Repas de Fêtes, Carnet de Mamie, Été...) et filtrez-les en un clic.</p>
+
+            <form id="collectionForm" class="collection-form">
+                <div class="form-group">
+                    <label for="collectionNameInput">Nom du carnet *</label>
+                    <input type="text" id="collectionNameInput" maxlength="40" required placeholder="Ex: Repas du dimanche">
+                </div>
+
+                <div class="form-group">
+                    <label>Icône du carnet</label>
+                    <div id="collectionEmojiGrid" class="collection-emoji-grid" role="group" aria-label="Choisir une icône"></div>
+                </div>
+
+                <div class="form-group">
+                    <label>Recettes à inclure (optionnel)</label>
+                    <input type="text" id="collectionRecipeFilterInput" class="collection-filter-input" placeholder="Filtrer la liste des recettes..." aria-label="Filtrer les recettes à inclure">
+                    <div id="collectionRecipesList" class="collection-recipes-checklist"></div>
+                </div>
+
+                <div class="collection-modal-actions">
+                    <button type="button" id="collectionDeleteBtn" class="btn ghost-btn btn-danger-ghost hidden">
+                        <i class="fa-solid fa-trash"></i> Supprimer
+                    </button>
+                    <div class="collection-actions-right">
+                        <button type="button" id="collectionCancelBtn" class="btn ghost-btn">Annuler</button>
+                        <button type="submit" id="collectionSaveBtn" class="btn primary-btn">
+                            <i class="fa-solid fa-floppy-disk"></i> Enregistrer
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 10 : RANGER DANS MES CARNETS             -->
+    <!-- ============================================== -->
+    <div id="assignCollectionModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="assignCollectionModalTitle">
+        <div class="modal-content glass-panel assign-collection-modal-content">
+            <button type="button" id="assignCollectionCloseBtn" class="close-btn" aria-label="Fermer">&times;</button>
+            <h2 id="assignCollectionModalTitle"><i class="fa-solid fa-folder-plus accent-icon"></i> Ranger dans mes carnets</h2>
+            <p class="modal-desc" id="assignCollectionRecipeTitle">Choisissez les carnets pour cette recette :</p>
+
+            <div id="assignCollectionList" class="assign-collection-list"></div>
+
+            <form id="quickCreateCollectionForm" class="quick-collection-form">
+                <input type="text" id="quickCollectionNameInput" maxlength="40" placeholder="Créer un carnet et l'ajouter..." aria-label="Nom du nouveau carnet">
+                <button type="submit" class="btn ghost-btn mini-btn">
+                    <i class="fa-solid fa-plus"></i> Créer
+                </button>
+            </form>
+
+            <div class="collection-modal-actions assign-footer">
+                <button type="button" id="assignCollectionDoneBtn" class="btn primary-btn">
+                    <i class="fa-solid fa-check"></i> Terminé
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Bouton flottant Haut de page -->
     <button type="button" id="backToTopBtn" class="back-to-top-btn hidden" title="Remonter en haut de la page" aria-label="Remonter en haut">
         <i class="fa-solid fa-arrow-up"></i>
@@ -1045,6 +1165,6 @@ PRÉPARATION :
     <!-- Supabase JS CDN -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <!-- Main Application Logic (Tesseract.js est chargé paresseusement à la demande) -->
-    <script src="app.js?v=26"></script>
+    <script src="app.js?v=27"></script>
 </body>
 </html>

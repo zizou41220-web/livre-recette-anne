@@ -43,7 +43,7 @@ if ('serviceWorker' in navigator) {
     });
 
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=26', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('./sw.js?v=27', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('Service Worker PWA actif:', reg.scope);
                 reg.update();
@@ -106,6 +106,26 @@ let lightboxCaption = '';
 const GROCERY_VIEW_MODE_KEY = 'anne_grocery_view_mode';
 let currentGroceryViewMode = 'all'; // 'all' | 'by-recipe'
 
+// Variables Vitrine « À la Une », Carnets thématiques & Carnet familial (#1-#2-#3)
+const CARNET_META_KEY = 'anne_carnet_meta_v1';
+const CARNET_META_ROW_TITLE = '__ANNE_CARNET_META__';
+const SPOTLIGHT_HIDDEN_KEY = 'anne_spotlight_hidden';
+const COLLECTION_EMOJIS = ['🎄', '🧒', '👵', '🍽️', '☀️', '❄️', '⚡', '🎂', '🥗', '🍲', '🥂', '❤️'];
+let carnetMeta = {
+    version: 1,
+    updatedAt: 0,
+    collectionsSeeded: false,
+    collections: [],
+    notes: {}
+};
+let activeCollectionId = null; // null | 'smart_quick' | 'smart_top' | collection.id
+let featuredSpotlightRecipeId = null;
+let carnetCloudSaveTimer = null;
+let editingCollectionId = null;
+let assigningRecipeId = null;
+let selectedCollectionEmoji = '🍽️';
+let isUploadingResultPhoto = false;
+
 // Variables pour le calculateur de portions
 let currentRecipePortions = 4;
 let activeRecipeBasePortions = 4;
@@ -163,9 +183,13 @@ function initApp() {
     initNetworkStatusUI();
     loadFavoritesFromStorage();
     loadGroceryFromStorage();
+    loadCarnetMetaFromStorage();
 
     setupPwaInstallation();
     setupNavigationAndModals();
+    setupCompactStickyHeader();
+    setupSpotlightControls();
+    setupCollectionsUI();
     setupScannerStudio();
     setupRecipeForm();
     setupSearchAndFilters();
@@ -373,12 +397,21 @@ function applyTheme(theme) {
     }
 
     const themeBtn = document.getElementById('themeToggleBtn');
+    const isLight = safeTheme === 'light';
     if (themeBtn) {
-        const isLight = safeTheme === 'light';
         themeBtn.innerHTML = isLight
             ? '<i class="fa-solid fa-moon"></i>'
             : '<i class="fa-solid fa-sun"></i>';
         themeBtn.title = isLight
+            ? 'Passer au thème sombre (Soirée Bistrot)'
+            : 'Passer au thème clair (Carnet Papier)';
+    }
+    const compactThemeBtn = document.getElementById('compactThemeBtn');
+    if (compactThemeBtn) {
+        compactThemeBtn.innerHTML = isLight
+            ? '<i class="fa-solid fa-moon"></i>'
+            : '<i class="fa-solid fa-sun"></i>';
+        compactThemeBtn.title = isLight
             ? 'Passer au thème sombre (Soirée Bistrot)'
             : 'Passer au thème clair (Carnet Papier)';
     }
@@ -924,13 +957,17 @@ function setupNavigationAndModals() {
     if (mobScanBtn) mobScanBtn.addEventListener('click', openScanner);
 
     // Raccourcis accueil mobile
+    // Raccourcis accueil mobile
     if (mobHomeBtn) {
         mobHomeBtn.addEventListener('click', () => {
             window.scrollTo({ top: 0, behavior: 'smooth' });
             const searchInput = document.getElementById('searchInput');
             if (searchInput) searchInput.value = '';
+            const compactSearchInput = document.getElementById('compactSearchInput');
+            if (compactSearchInput) compactSearchInput.value = '';
             scanFilterOnly = false;
             favFilterOnly = false;
+            activeCollectionId = null;
             document.getElementById('filterScanOnlyBtn')?.classList.remove('active');
             document.getElementById('filterFavOnlyBtn')?.classList.remove('active');
             setActiveMobileNav('mobHomeBtn');
@@ -1013,6 +1050,16 @@ function setupNavigationAndModals() {
             suggestionsModal.classList.add('hidden');
             syncBodyModalLock();
         }
+        const collectionModal = document.getElementById('collectionModal');
+        if (e.target === collectionModal) {
+            collectionModal.classList.add('hidden');
+            syncBodyModalLock();
+        }
+        const assignCollectionModal = document.getElementById('assignCollectionModal');
+        if (e.target === assignCollectionModal) {
+            assignCollectionModal.classList.add('hidden');
+            syncBodyModalLock();
+        }
     });
 
     // Touche Échap : ferme uniquement la couche active la plus haute
@@ -1022,6 +1069,18 @@ function setupNavigationAndModals() {
         const lightboxModal = document.getElementById('photoLightboxModal');
         if (lightboxModal && !lightboxModal.classList.contains('hidden')) {
             closePhotoLightbox();
+            return;
+        }
+        const assignCollectionModal = document.getElementById('assignCollectionModal');
+        if (assignCollectionModal && !assignCollectionModal.classList.contains('hidden')) {
+            assignCollectionModal.classList.add('hidden');
+            syncBodyModalLock();
+            return;
+        }
+        const collectionModal = document.getElementById('collectionModal');
+        if (collectionModal && !collectionModal.classList.contains('hidden')) {
+            collectionModal.classList.add('hidden');
+            syncBodyModalLock();
             return;
         }
         if (document.querySelector('.card-action-menu:not(.hidden)')) {
@@ -5371,7 +5430,7 @@ function setupRecipeForm() {
             if (titleInput) titleInput.focus();
             return;
         }
-        if (cleanTitle === '__APP_CONFIG__') {
+        if (cleanTitle === '__APP_CONFIG__' || cleanTitle === CARNET_META_ROW_TITLE) {
             showToast("Ce titre est réservé au système. Veuillez choisir un autre titre.", "error");
             if (titleInput) titleInput.focus();
             return;
@@ -5637,11 +5696,14 @@ async function loadRecipes() {
 
         if (error) throw error;
 
-        hasLegacyCloudKey = (data || []).some(r => r.type === 'system_config' || r.title === '__APP_CONFIG__');
+        hasLegacyCloudKey = (data || []).some(r => r.title === '__APP_CONFIG__');
         updateAiKeyStatusUI();
 
+        const carnetMetaRow = (data || []).find(r => r.title === CARNET_META_ROW_TITLE);
+        await syncCarnetMetaFromCloudRow(carnetMetaRow);
+
         currentRecipes = (data || [])
-            .filter(r => r.type !== 'system_config' && r.title !== '__APP_CONFIG__')
+            .filter(r => r.type !== 'system_config' && r.title !== '__APP_CONFIG__' && r.title !== CARNET_META_ROW_TITLE)
             .map(r => {
                 if (r.url) {
                     const cleanUrl = normalizeRecipeUrl(r.url);
@@ -5655,6 +5717,7 @@ async function loadRecipes() {
             });
         saveRecipesToLocalCache(currentRecipes);
         pruneStaleFavorites(currentRecipes);
+        pruneStaleCarnetMeta(currentRecipes);
         updateCategoryCountsUI();
         renderRecipes();
     } catch (error) {
@@ -5698,8 +5761,13 @@ function getFilteredRecipesList() {
 
         const matchesScanFilter = !scanFilterOnly || isScan;
         const matchesFavFilter = !favFilterOnly || favoriteRecipeIds.has(String(recipe.id));
+        let matchesCollection = true;
+        if (activeCollectionId) {
+            const allowedIds = getCollectionRecipeIdsSet(activeCollectionId);
+            matchesCollection = allowedIds.has(String(recipe.id));
+        }
 
-        return matchesSearch && matchesType && matchesScanFilter && matchesFavFilter;
+        return matchesSearch && matchesType && matchesScanFilter && matchesFavFilter && matchesCollection;
     });
 }
 
@@ -5749,7 +5817,7 @@ function detectStepDurationMinutes(stepText) {
  */
 function extractRecipeCardMeta(recipe) {
     if (!recipe) {
-        return { duration: null, servings: null, ingredientCount: null, domain: null };
+        return { duration: null, durationMinutes: null, servings: null, ingredientCount: null, domain: null, temperature: null, noOven: false };
     }
 
     const rawContent = typeof recipe.content === 'string' ? recipe.content : '';
@@ -5798,7 +5866,29 @@ function extractRecipeCardMeta(recipe) {
         }
     }
 
-    return { duration, servings, ingredientCount, domain };
+    // 5. Température de four explicite ou mention « sans four / sans cuisson »
+    let temperature = null;
+    let noOven = false;
+    if (effectiveContent) {
+        const tempMatch = effectiveContent.match(/(\d{2,3})\s*°\s*C\b/i);
+        if (tempMatch) {
+            const tVal = parseInt(tempMatch[1], 10);
+            if (tVal >= 60 && tVal <= 280) {
+                temperature = `${tVal}°C`;
+            }
+        }
+        if (!temperature) {
+            const thMatch = effectiveContent.match(/\bth\.?\s*([1-9])\b/i);
+            if (thMatch) {
+                temperature = `Th.${thMatch[1]}`;
+            }
+        }
+        if (!temperature && /\b(sans\s+cuisson|sans\s+four)\b/i.test(effectiveContent)) {
+            noOven = true;
+        }
+    }
+
+    return { duration, durationMinutes: durationMins, servings, ingredientCount, domain, temperature, noOven };
 }
 
 function closeAllCardActionMenus() {
@@ -5845,11 +5935,12 @@ function applyViewMode(mode, persist = true) {
 function setupViewAndSortControls() {
     let savedView = 'magazine';
     let savedSort = 'recent';
+    const validSorts = ['recent', 'alpha', 'fav', 'rating', 'cooked'];
     try {
         const storedView = localStorage.getItem(VIEW_MODE_KEY);
         if (['magazine', 'gallery', 'index'].includes(storedView)) savedView = storedView;
         const storedSort = localStorage.getItem(SORT_MODE_KEY);
-        if (['recent', 'alpha', 'fav'].includes(storedSort)) savedSort = storedSort;
+        if (validSorts.includes(storedSort)) savedSort = storedSort;
     } catch { }
 
     currentSortMode = savedSort;
@@ -5878,7 +5969,7 @@ function setupViewAndSortControls() {
             sortSelect.dataset.bound = '1';
             sortSelect.addEventListener('change', () => {
                 const val = sortSelect.value;
-                currentSortMode = ['recent', 'alpha', 'fav'].includes(val) ? val : 'recent';
+                currentSortMode = validSorts.includes(val) ? val : 'recent';
                 try {
                     localStorage.setItem(SORT_MODE_KEY, currentSortMode);
                 } catch { }
@@ -5904,9 +5995,15 @@ function renderRecipes() {
     const clearSearchBtn = document.getElementById('clearSearchBtn');
 
     updateCategoryCountsUI();
+    renderCollectionsShelf();
+    renderFeaturedSpotlight();
     applyViewMode(currentViewMode, false);
 
     const searchTerm = (searchInput ? searchInput.value : '').toLowerCase().trim();
+    const compactSearchInput = document.getElementById('compactSearchInput');
+    if (compactSearchInput && searchInput && compactSearchInput.value !== searchInput.value) {
+        compactSearchInput.value = searchInput.value;
+    }
 
     if (searchTerm) {
         clearSearchBtn.classList.remove('hidden');
@@ -5927,6 +6024,20 @@ function renderRecipes() {
             if (favB !== favA) return favB - favA;
             return (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0);
         });
+    } else if (currentSortMode === 'rating') {
+        sorted.sort((a, b) => {
+            const rateA = getRecipeNoteEntry(a.id).rating || 0;
+            const rateB = getRecipeNoteEntry(b.id).rating || 0;
+            if (rateB !== rateA) return rateB - rateA;
+            return (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0);
+        });
+    } else if (currentSortMode === 'cooked') {
+        sorted.sort((a, b) => {
+            const cA = getRecipeNoteEntry(a.id).cookedCount || 0;
+            const cB = getRecipeNoteEntry(b.id).cookedCount || 0;
+            if (cB !== cA) return cB - cA;
+            return (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0);
+        });
     } else {
         sorted.sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0));
     }
@@ -5936,12 +6047,28 @@ function renderRecipes() {
     recipesGrid.innerHTML = '';
 
     if (sorted.length === 0) {
+        const hasAnyFilter = Boolean(searchTerm || favFilterOnly || scanFilterOnly || activeCollectionId || (document.getElementById('typeFilter')?.value || 'all') !== 'all');
         recipesGrid.innerHTML = `
             <div class="empty-recipes-state">
                 <i class="fa-solid fa-book-open"></i>
                 <p>Aucune recette ne correspond à votre recherche.</p>
                 <small>Essayez un autre mot-clé ou ajoutez une nouvelle recette !</small>
+                ${hasAnyFilter ? `<button type="button" id="resetAllFiltersEmptyBtn" class="btn ghost-btn mini-btn" style="margin-top: 0.9rem;"><i class="fa-solid fa-rotate-left"></i> Réinitialiser les filtres</button>` : ''}
             </div>`;
+        const resetBtn = document.getElementById('resetAllFiltersEmptyBtn');
+        if (resetBtn) {
+            resetBtn.addEventListener('click', () => {
+                if (searchInput) searchInput.value = '';
+                if (compactSearchInput) compactSearchInput.value = '';
+                favFilterOnly = false;
+                scanFilterOnly = false;
+                activeCollectionId = null;
+                document.getElementById('filterFavOnlyBtn')?.classList.remove('active');
+                document.getElementById('filterScanOnlyBtn')?.classList.remove('active');
+                setActiveMobileNav('mobHomeBtn');
+                setActiveCategoryFilter('all');
+            });
+        }
         return;
     }
 
@@ -5974,6 +6101,26 @@ function renderRecipes() {
 
         card.className = isScan ? 'recipe-card is-manuscript' : 'recipe-card';
 
+        // Bandeau méta-infos fiables (uniquement si au moins 1 info détectée)
+        const meta = extractRecipeCardMeta(recipe);
+        const noteEntry = getRecipeNoteEntry(recipe.id);
+        const recipeCols = getRecipeCollections(recipe.id);
+
+        // Pastilles auto sur la couverture (max 2 : durée & temp°C / Sans four)
+        const coverBadges = [];
+        if (meta.duration) {
+            coverBadges.push(`<span class="cover-auto-pill">${escapeHtml(meta.durationMinutes && meta.durationMinutes <= 25 ? '⚡ ' : '⏱ ')}${escapeHtml(meta.duration)}</span>`);
+        }
+        if (meta.temperature) {
+            coverBadges.push(`<span class="cover-auto-pill cover-auto-temp">🔥 ${escapeHtml(meta.temperature)}</span>`);
+        } else if (meta.noOven) {
+            coverBadges.push(`<span class="cover-auto-pill cover-auto-no-oven">Sans four</span>`);
+        }
+        const hasCornerStamp = isScan || pageCount > 1;
+        const coverAutoBadgesHTML = coverBadges.length > 0
+            ? `<div class="cover-auto-badges ${hasCornerStamp ? 'has-corner-stamp' : ''}">${coverBadges.slice(0, 2).join('')}</div>`
+            : '';
+
         let coverHTML = '';
         const safeCoverUrl = pageCount > 0 ? sanitizeImageUrl(images[0]) : '';
         if (safeCoverUrl) {
@@ -5981,6 +6128,7 @@ function renderRecipes() {
                 <div class="recipe-card-cover recipe-cover-wrap recipe-media-preview" title="Cliquer pour voir la recette">
                     <img src="${safeCoverUrl}" class="recipe-image-thumb" alt="${safeTitle}" loading="lazy">
                     <div class="cover-bottom-fade"></div>
+                    ${coverAutoBadgesHTML}
                     ${isScan ? '<span class="manuscript-corner-stamp"><i class="fa-solid fa-feather-pointed"></i> Carnet</span>' : ''}
                     ${pageCount > 1 ? `<span class="pages-count-badge"><i class="fa-solid fa-copy"></i> ${pageCount} pages</span>` : ''}
                     <div class="media-hover-overlay">
@@ -5992,13 +6140,18 @@ function renderRecipes() {
             coverHTML = `
                 <div class="recipe-card-cover recipe-cover-wrap recipe-cover-placeholder cat-${safeType} recipe-media-preview" title="Cliquer pour voir la recette">
                     <i class="fa-solid ${catIcon}"></i>
+                    ${coverAutoBadgesHTML}
                     ${isScan ? '<span class="manuscript-corner-stamp"><i class="fa-solid fa-feather-pointed"></i> Carnet</span>' : ''}
                 </div>`;
         }
 
-        // Bandeau méta-infos fiables (uniquement si au moins 1 info détectée)
-        const meta = extractRecipeCardMeta(recipe);
         const metaChips = [];
+        if (noteEntry.rating > 0) {
+            metaChips.push(`<span class="meta-chip meta-chip-rating" title="Note familiale">★ ${noteEntry.rating}/5</span>`);
+        }
+        if (noteEntry.cookedCount > 0) {
+            metaChips.push(`<span class="meta-chip meta-chip-cooked" title="Nombre de fois cuisinée">🍳 Fait ${noteEntry.cookedCount}×</span>`);
+        }
         if (meta.duration) {
             metaChips.push(`<span class="meta-chip" title="Durée"><i class="fa-regular fa-clock"></i> ${escapeHtml(meta.duration)}</span>`);
         }
@@ -6007,6 +6160,12 @@ function renderRecipes() {
         }
         if (meta.ingredientCount) {
             metaChips.push(`<span class="meta-chip" title="Nombre d'ingrédients"><i class="fa-solid fa-basket-shopping"></i> ${escapeHtml(String(meta.ingredientCount))} ingr.</span>`);
+        }
+        if (noteEntry.note && noteEntry.note.trim()) {
+            metaChips.push(`<span class="meta-chip meta-chip-note" title="Contient une astuce personnelle">📝 Astuce</span>`);
+        }
+        if (recipeCols.length > 0) {
+            metaChips.push(`<span class="meta-chip meta-chip-collection" title="Carnet : ${escapeHtml(recipeCols[0].name)}">${escapeHtml(recipeCols[0].emoji)} ${escapeHtml(recipeCols[0].name)}</span>`);
         }
         if (meta.domain) {
             metaChips.push(`<span class="meta-chip meta-chip-domain" title="Source web"><i class="fa-solid fa-globe"></i> ${escapeHtml(meta.domain)}</span>`);
@@ -6062,6 +6221,9 @@ function renderRecipes() {
                             </button>
                             <button type="button" class="card-action-item" data-action="cook" role="menuitem">
                                 <i class="fa-solid fa-fire-burner"></i> Mode cuisine
+                            </button>
+                            <button type="button" class="card-action-item" data-action="collections" role="menuitem">
+                                <i class="fa-solid fa-folder-plus"></i> Ranger dans un carnet
                             </button>
                             <button type="button" class="card-action-item" data-action="edit" role="menuitem">
                                 <i class="fa-solid fa-pen"></i> Modifier
@@ -6121,6 +6283,8 @@ function renderRecipes() {
                     openViewModal(recipe);
                 } else if (action === 'cook') {
                     startCookMode(recipe);
+                } else if (action === 'collections') {
+                    openAssignCollectionModal(recipe);
                 } else if (action === 'edit') {
                     openEditModal(recipe);
                 } else if (action === 'delete') {
@@ -6166,6 +6330,9 @@ async function deleteRecipeWithConfirm(recipe, triggerBtn = null) {
         if (favoriteRecipeIds.delete(String(recipe.id))) {
             saveFavoritesToStorage();
         }
+
+        // Retirer des carnets et notes familiales
+        removeRecipeFromCarnetMeta(recipe.id);
 
         showToast("Recette supprimée avec succès.", "info");
         await loadRecipes();
@@ -6550,7 +6717,7 @@ function openViewModal(recipe) {
         }
     }
 
-    let contentHTML = '';
+    let contentHTML = renderCarnetFamilySectionHtml(recipe);
 
     const isPlaceholderScanText = recipe.content && /^Recette conservée au format scan manuscrit/i.test(recipe.content.trim());
 
@@ -6685,6 +6852,8 @@ function openViewModal(recipe) {
     `;
 
     contentArea.innerHTML = contentHTML;
+
+    bindCarnetFamilySection(recipe, contentArea);
 
     contentArea.querySelectorAll('.related-recipe-chip').forEach((chip) => {
         const idx = parseInt(chip.dataset.relatedIndex, 10);
@@ -9024,4 +9193,1145 @@ function showToast(message, type = 'info') {
         toast.style.animation = 'toastOut 0.3s ease forwards';
         setTimeout(() => toast.remove(), 300);
     }, 4000);
+}
+
+/* ============================================================ */
+/* 12. VITRINE « À LA UNE », CARNETS & CARNET FAMILIAL D'ANNE   */
+/* ============================================================ */
+
+function getDefaultSeedCollections() {
+    return [
+        { id: 'col_fetes', name: 'Repas de Fêtes', emoji: '🎄', recipeIds: [] },
+        { id: 'col_gouters', name: 'Goûters & Gâteaux', emoji: '🧒', recipeIds: [] },
+        { id: 'col_mamie', name: 'Carnet de Mamie', emoji: '👵', recipeIds: [] }
+    ];
+}
+
+function normalizeCarnetMeta(raw) {
+    const base = {
+        version: 1,
+        updatedAt: 0,
+        collectionsSeeded: false,
+        collections: [],
+        notes: {}
+    };
+    if (!raw || typeof raw !== 'object') return base;
+    base.updatedAt = Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : 0;
+    base.collectionsSeeded = Boolean(raw.collectionsSeeded);
+    if (Array.isArray(raw.collections)) {
+        base.collections = raw.collections
+            .filter(c => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.name === 'string' && c.name.trim())
+            .map(c => ({
+                id: String(c.id),
+                name: String(c.name).trim().slice(0, 40),
+                emoji: typeof c.emoji === 'string' && c.emoji.trim() ? c.emoji.trim().slice(0, 4) : '🍽️',
+                recipeIds: Array.isArray(c.recipeIds) ? Array.from(new Set(c.recipeIds.map(String))) : []
+            }));
+    }
+    if (raw.notes && typeof raw.notes === 'object') {
+        Object.keys(raw.notes).forEach(k => {
+            const entry = raw.notes[k];
+            if (!entry || typeof entry !== 'object') return;
+            const rating = Math.max(0, Math.min(5, parseInt(entry.rating, 10) || 0));
+            const cookedCount = Math.max(0, parseInt(entry.cookedCount, 10) || 0);
+            const lastCookedAt = typeof entry.lastCookedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.lastCookedAt)
+                ? entry.lastCookedAt
+                : null;
+            const note = typeof entry.note === 'string' ? entry.note.slice(0, 1500) : '';
+            const resultPhotoUrl = typeof entry.resultPhotoUrl === 'string' ? normalizeSafeImageUrl(entry.resultPhotoUrl) : '';
+            if (rating > 0 || cookedCount > 0 || lastCookedAt || note.trim() || resultPhotoUrl) {
+                base.notes[String(k)] = { rating, cookedCount, lastCookedAt, note, resultPhotoUrl };
+            }
+        });
+    }
+    return base;
+}
+
+function loadCarnetMetaFromStorage() {
+    try {
+        const raw = localStorage.getItem(CARNET_META_KEY);
+        if (raw) {
+            carnetMeta = normalizeCarnetMeta(JSON.parse(raw));
+        }
+    } catch {
+        carnetMeta = normalizeCarnetMeta(null);
+    }
+    if (!carnetMeta.collectionsSeeded && carnetMeta.collections.length === 0) {
+        carnetMeta.collections = getDefaultSeedCollections();
+        carnetMeta.collectionsSeeded = true;
+        saveCarnetMetaLocal(false);
+    }
+}
+
+function saveCarnetMetaLocal(bumpTimestamp = true) {
+    if (bumpTimestamp) {
+        carnetMeta.updatedAt = Date.now();
+    }
+    try {
+        localStorage.setItem(CARNET_META_KEY, JSON.stringify(carnetMeta));
+    } catch (e) {
+        console.warn("Impossible d'enregistrer carnetMeta en local:", e);
+    }
+}
+
+function scheduleCarnetMetaCloudSync() {
+    if (!supabaseClient) return;
+    if (carnetCloudSaveTimer) clearTimeout(carnetCloudSaveTimer);
+    carnetCloudSaveTimer = setTimeout(() => {
+        pushCarnetMetaToCloud();
+    }, 650);
+}
+
+async function pushCarnetMetaToCloud() {
+    if (!supabaseClient) return;
+    try {
+        const payloadContent = JSON.stringify(carnetMeta);
+        const { data } = await supabaseClient
+            .from('recipes')
+            .select('id')
+            .eq('title', CARNET_META_ROW_TITLE)
+            .maybeSingle();
+
+        const rowPayload = {
+            title: CARNET_META_ROW_TITLE,
+            type: 'system_config',
+            keywords: ['carnet_meta'],
+            content: payloadContent,
+            url: null,
+            image_url: null
+        };
+
+        if (data && data.id) {
+            await supabaseClient.from('recipes').update(rowPayload).eq('id', data.id);
+        } else {
+            await supabaseClient.from('recipes').insert([rowPayload]);
+        }
+    } catch (err) {
+        console.warn("Synchronisation cloud des carnets/notes différée:", err);
+    }
+}
+
+async function syncCarnetMetaFromCloudRow(cloudRow) {
+    if (!cloudRow || !cloudRow.content) {
+        // Si des données locales existent déjà (notes ou collections personnalisées modifiées), pousser une fois
+        const hasLocalData = carnetMeta.updatedAt > 0 ||
+            Object.keys(carnetMeta.notes).length > 0 ||
+            carnetMeta.collections.some(c => c.recipeIds.length > 0);
+        if (hasLocalData && supabaseClient) {
+            scheduleCarnetMetaCloudSync();
+        }
+        return;
+    }
+    try {
+        const remote = normalizeCarnetMeta(JSON.parse(cloudRow.content));
+        if (remote.updatedAt > carnetMeta.updatedAt) {
+            carnetMeta = remote;
+            saveCarnetMetaLocal(false);
+        } else if (carnetMeta.updatedAt > remote.updatedAt) {
+            scheduleCarnetMetaCloudSync();
+        }
+    } catch (err) {
+        console.warn("Impossible de lire la ligne cloud carnet_meta:", err);
+    }
+}
+
+function pruneStaleCarnetMeta(recipes) {
+    if (!Array.isArray(recipes) || recipes.length === 0) return;
+    const validIds = new Set(recipes.map(r => String(r.id)));
+    let changed = false;
+
+    Object.keys(carnetMeta.notes).forEach(id => {
+        if (!validIds.has(id)) {
+            delete carnetMeta.notes[id];
+            changed = true;
+        }
+    });
+
+    carnetMeta.collections.forEach(col => {
+        const before = col.recipeIds.length;
+        col.recipeIds = col.recipeIds.filter(id => validIds.has(String(id)));
+        if (col.recipeIds.length !== before) changed = true;
+    });
+
+    if (activeCollectionId && !['smart_quick', 'smart_top'].includes(activeCollectionId)) {
+        if (!carnetMeta.collections.some(c => c.id === activeCollectionId)) {
+            activeCollectionId = null;
+        }
+    }
+
+    if (changed) {
+        saveCarnetMetaLocal(true);
+        scheduleCarnetMetaCloudSync();
+    }
+}
+
+function removeRecipeFromCarnetMeta(recipeId) {
+    const strId = String(recipeId);
+    let changed = false;
+    if (carnetMeta.notes[strId]) {
+        delete carnetMeta.notes[strId];
+        changed = true;
+    }
+    carnetMeta.collections.forEach(col => {
+        const idx = col.recipeIds.indexOf(strId);
+        if (idx !== -1) {
+            col.recipeIds.splice(idx, 1);
+            changed = true;
+        }
+    });
+    if (changed) {
+        saveCarnetMetaLocal(true);
+        scheduleCarnetMetaCloudSync();
+    }
+}
+
+function getRecipeNoteEntry(recipeId) {
+    const entry = carnetMeta.notes[String(recipeId)];
+    if (!entry) {
+        return { rating: 0, cookedCount: 0, lastCookedAt: null, note: '', resultPhotoUrl: '' };
+    }
+    return entry;
+}
+
+function updateRecipeNoteEntry(recipeId, patch) {
+    const strId = String(recipeId);
+    const current = { ...getRecipeNoteEntry(strId), ...patch };
+    const isEmpty = !current.rating && !current.cookedCount && !current.lastCookedAt && !(current.note && current.note.trim()) && !current.resultPhotoUrl;
+    if (isEmpty) {
+        delete carnetMeta.notes[strId];
+    } else {
+        carnetMeta.notes[strId] = current;
+    }
+    saveCarnetMetaLocal(true);
+    scheduleCarnetMetaCloudSync();
+    return current;
+}
+
+function getTodayIsoDate() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function formatFrenchShortDate(isoDate) {
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+    try {
+        const [y, m, d] = isoDate.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        return dt.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    } catch {
+        return isoDate;
+    }
+}
+
+function getRecipeCollections(recipeId) {
+    const strId = String(recipeId);
+    return carnetMeta.collections.filter(c => c.recipeIds.includes(strId));
+}
+
+function getCollectionRecipeIdsSet(collectionId) {
+    if (collectionId === 'smart_quick') {
+        const set = new Set();
+        currentRecipes.forEach(r => {
+            const meta = extractRecipeCardMeta(r);
+            if (meta.durationMinutes !== null && meta.durationMinutes <= 25) {
+                set.add(String(r.id));
+            }
+        });
+        return set;
+    }
+    if (collectionId === 'smart_top') {
+        const set = new Set();
+        currentRecipes.forEach(r => {
+            const strId = String(r.id);
+            const entry = getRecipeNoteEntry(strId);
+            if (favoriteRecipeIds.has(strId) || entry.rating >= 4 || entry.cookedCount >= 2) {
+                set.add(strId);
+            }
+        });
+        return set;
+    }
+    const found = carnetMeta.collections.find(c => c.id === collectionId);
+    return new Set(found ? found.recipeIds.map(String) : []);
+}
+
+function toggleRecipeInCollection(recipeId, collectionId) {
+    const strId = String(recipeId);
+    const col = carnetMeta.collections.find(c => c.id === collectionId);
+    if (!col) return false;
+    const idx = col.recipeIds.indexOf(strId);
+    let added = false;
+    if (idx === -1) {
+        col.recipeIds.push(strId);
+        added = true;
+    } else {
+        col.recipeIds.splice(idx, 1);
+    }
+    saveCarnetMetaLocal(true);
+    scheduleCarnetMetaCloudSync();
+    return added;
+}
+
+function createOrUpdateCollection({ id = null, name, emoji = '🍽️', recipeIds = null }) {
+    const cleanName = String(name || '').trim().slice(0, 40);
+    if (!cleanName) return null;
+    const cleanEmoji = String(emoji || '🍽️').trim().slice(0, 4) || '🍽️';
+    carnetMeta.collectionsSeeded = true;
+
+    if (id) {
+        const existing = carnetMeta.collections.find(c => c.id === id);
+        if (!existing) return null;
+        existing.name = cleanName;
+        existing.emoji = cleanEmoji;
+        if (Array.isArray(recipeIds)) {
+            existing.recipeIds = Array.from(new Set(recipeIds.map(String)));
+        }
+        saveCarnetMetaLocal(true);
+        scheduleCarnetMetaCloudSync();
+        return existing;
+    }
+
+    const newCol = {
+        id: 'col_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name: cleanName,
+        emoji: cleanEmoji,
+        recipeIds: Array.isArray(recipeIds) ? Array.from(new Set(recipeIds.map(String))) : []
+    };
+    carnetMeta.collections.push(newCol);
+    saveCarnetMetaLocal(true);
+    scheduleCarnetMetaCloudSync();
+    return newCol;
+}
+
+function deleteCollection(collectionId) {
+    const idx = carnetMeta.collections.findIndex(c => c.id === collectionId);
+    if (idx === -1) return false;
+    carnetMeta.collections.splice(idx, 1);
+    if (activeCollectionId === collectionId) {
+        activeCollectionId = null;
+    }
+    saveCarnetMetaLocal(true);
+    scheduleCarnetMetaCloudSync();
+    return true;
+}
+
+async function uploadResultPhotoForRecipe(recipeId, file) {
+    if (!file) throw new Error('Aucun fichier sélectionné.');
+    const compressedBlob = await compressImageBlob(file, 1200, 0.82);
+
+    if (supabaseClient) {
+        try {
+            const safeId = String(recipeId).replace(/[^a-zA-Z0-9_-]/g, '');
+            const fileName = `result_${safeId}_${Date.now()}.jpg`;
+            const { error: uploadError } = await supabaseClient.storage
+                .from('recipe-images')
+                .upload(fileName, compressedBlob, { contentType: 'image/jpeg', upsert: false });
+            if (!uploadError) {
+                const { data: pub } = supabaseClient.storage.from('recipe-images').getPublicUrl(fileName);
+                if (pub && pub.publicUrl) {
+                    return pub.publicUrl;
+                }
+            }
+        } catch (err) {
+            console.warn("Repli Base64 pour la photo de réalisation:", err);
+        }
+    }
+
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('Lecture de la photo impossible.'));
+        reader.readAsDataURL(compressedBlob);
+    });
+}
+
+/* --- 12.1 VITRINE « À LA UNE » --- */
+function isSpotlightHiddenByUser() {
+    try {
+        return localStorage.getItem(SPOTLIGHT_HIDDEN_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function setSpotlightHiddenByUser(hidden) {
+    try {
+        localStorage.setItem(SPOTLIGHT_HIDDEN_KEY, hidden ? '1' : '0');
+    } catch { }
+}
+
+function pickSpotlightRecipe(excludeId = null, deterministic = false) {
+    if (!Array.isArray(currentRecipes) || currentRecipes.length === 0) return null;
+
+    // Prioriser les recettes visuelles / appréciées / favorites
+    const preferred = currentRecipes.filter(r => {
+        const imgs = getRecipeImages(r);
+        const entry = getRecipeNoteEntry(r.id);
+        return imgs.length > 0 || favoriteRecipeIds.has(String(r.id)) || entry.rating >= 4;
+    });
+
+    let pool = preferred.length >= 2 ? preferred : currentRecipes;
+    if (excludeId && pool.length > 1) {
+        pool = pool.filter(r => String(r.id) !== String(excludeId));
+    }
+    if (pool.length === 0) pool = currentRecipes;
+
+    if (deterministic) {
+        const now = new Date();
+        const dayKey = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+        return pool[dayKey % pool.length];
+    }
+
+    return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function renderFeaturedSpotlight() {
+    const section = document.getElementById('featuredSpotlightSection');
+    const collapsedBar = document.getElementById('spotlightCollapsedBar');
+    if (!section || !collapsedBar) return;
+
+    const searchTerm = (document.getElementById('searchInput')?.value || '').trim();
+    const filterType = document.getElementById('typeFilter')?.value || 'all';
+    const hasFilter = Boolean(searchTerm || filterType !== 'all' || favFilterOnly || scanFilterOnly || activeCollectionId);
+
+    if (hasFilter || currentRecipes.length === 0) {
+        section.classList.add('hidden');
+        collapsedBar.classList.add('hidden');
+        return;
+    }
+
+    if (isSpotlightHiddenByUser()) {
+        section.classList.add('hidden');
+        collapsedBar.classList.remove('hidden');
+        return;
+    }
+
+    collapsedBar.classList.add('hidden');
+
+    let recipe = featuredSpotlightRecipeId
+        ? currentRecipes.find(r => String(r.id) === String(featuredSpotlightRecipeId))
+        : null;
+    if (!recipe) {
+        recipe = pickSpotlightRecipe(null, true);
+        featuredSpotlightRecipeId = recipe ? String(recipe.id) : null;
+    }
+    if (!recipe) {
+        section.classList.add('hidden');
+        return;
+    }
+
+    const images = getRecipeImages(recipe);
+    const coverUrl = images.length > 0 ? sanitizeImageUrl(images[0]) : '';
+    const isScan = (recipe.keywords && recipe.keywords.some(k => k.toLowerCase().includes('scan') || k.toLowerCase().includes('manuscrit'))) ||
+        (!recipe.content && images.length > 0);
+    const meta = extractRecipeCardMeta(recipe);
+    const noteEntry = getRecipeNoteEntry(recipe.id);
+    const isFav = favoriteRecipeIds.has(String(recipe.id));
+
+    const typeLabels = {
+        entree: '🥗 Entrée',
+        plat: '🍲 Plat principal',
+        dessert: '🍰 Dessert',
+        boisson: '🍹 Boisson'
+    };
+
+    let snippet = '';
+    if (noteEntry.note && noteEntry.note.trim()) {
+        snippet = `« ${noteEntry.note.trim().replace(/\s+/g, ' ').slice(0, 150)}${noteEntry.note.trim().length > 150 ? '…' : ''} »`;
+    } else if (recipe.content && !/^Recette conservée au format scan manuscrit/i.test(recipe.content.trim())) {
+        const cleaned = recipe.content.replace(/INGR[ÉE]DIENTS[^:\n]*:/i, '').replace(/\s+/g, ' ').trim();
+        snippet = cleaned.slice(0, 140) + (cleaned.length > 140 ? '…' : '');
+    } else if (isScan) {
+        snippet = 'Recette manuscrite authentique issue du carnet familial d\'Anne.';
+    }
+
+    const pills = [];
+    if (meta.duration) pills.push(`<span class="spotlight-meta-pill"><i class="fa-regular fa-clock"></i> ${escapeHtml(meta.duration)}</span>`);
+    if (meta.temperature) pills.push(`<span class="spotlight-meta-pill temp">🔥 ${escapeHtml(meta.temperature)}</span>`);
+    else if (meta.noOven) pills.push(`<span class="spotlight-meta-pill eco">Sans four</span>`);
+    if (meta.ingredientCount) pills.push(`<span class="spotlight-meta-pill"><i class="fa-solid fa-basket-shopping"></i> ${meta.ingredientCount} ingr.</span>`);
+    if (noteEntry.rating > 0) pills.push(`<span class="spotlight-meta-pill gold">${'★'.repeat(noteEntry.rating)}${'☆'.repeat(5 - noteEntry.rating)} ${noteEntry.rating}/5</span>`);
+    if (noteEntry.cookedCount > 0) pills.push(`<span class="spotlight-meta-pill eco">🍳 Fait ${noteEntry.cookedCount}×</span>`);
+
+    const bgStyle = coverUrl
+        ? `background-image: linear-gradient(110deg, rgba(17,15,22,0.92) 0%, rgba(17,15,22,0.74) 55%, rgba(17,15,22,0.45) 100%), url('${coverUrl}');`
+        : '';
+
+    section.classList.remove('hidden');
+    section.innerHTML = `
+        <article class="spotlight-card ${coverUrl ? 'has-cover' : `cat-${['entree', 'plat', 'dessert', 'boisson'].includes(recipe.type) ? recipe.type : 'plat'}`}" ${bgStyle ? `style="${bgStyle}"` : ''}>
+            <button type="button" id="spotlightCollapseBtn" class="spotlight-collapse-btn" title="Masquer « À la Une »" aria-label="Masquer la vitrine À la Une">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+            <div class="spotlight-body">
+                <div class="spotlight-badges">
+                    <span class="spotlight-badge-featured"><i class="fa-solid fa-wand-magic-sparkles"></i> À la Une${isFav ? ' • Favori' : ''}</span>
+                    <span class="spotlight-badge-sub">${escapeHtml(typeLabels[recipe.type] || 'Recette')}</span>
+                    ${isScan ? '<span class="spotlight-badge-sub"><i class="fa-solid fa-feather-pointed"></i> Manuscrit</span>' : ''}
+                </div>
+                <h2 class="spotlight-title">${escapeHtml(recipe.title)}</h2>
+                ${snippet ? `<p class="spotlight-snippet">${escapeHtml(snippet)}</p>` : ''}
+                ${pills.length > 0 ? `<div class="spotlight-meta-row">${pills.join('')}</div>` : ''}
+            </div>
+            <div class="spotlight-actions">
+                <button type="button" id="spotlightCookBtn" class="btn primary-btn spotlight-btn-main">
+                    <i class="fa-solid fa-fire-burner"></i> Cuisiner
+                </button>
+                <button type="button" id="spotlightOpenBtn" class="btn spotlight-btn-ghost">
+                    <i class="fa-solid fa-book-open"></i> Ouvrir
+                </button>
+                <button type="button" id="spotlightShuffleBtn" class="btn spotlight-btn-ghost" title="Proposer une autre recette à la Une" aria-label="Autre recette à la Une">
+                    <i class="fa-solid fa-dice"></i> Autre
+                </button>
+            </div>
+        </article>
+    `;
+
+    document.getElementById('spotlightCollapseBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setSpotlightHiddenByUser(true);
+        renderFeaturedSpotlight();
+    });
+    document.getElementById('spotlightCookBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startCookMode(recipe);
+    });
+    document.getElementById('spotlightOpenBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openViewModal(recipe);
+    });
+    document.getElementById('spotlightShuffleBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = pickSpotlightRecipe(recipe.id, false);
+        featuredSpotlightRecipeId = next ? String(next.id) : null;
+        renderFeaturedSpotlight();
+    });
+    section.querySelector('.spotlight-card')?.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        openViewModal(recipe);
+    });
+}
+
+function setupSpotlightControls() {
+    const restoreBtn = document.getElementById('toggleSpotlightBtn');
+    if (restoreBtn && !restoreBtn.dataset.bound) {
+        restoreBtn.dataset.bound = '1';
+        restoreBtn.addEventListener('click', () => {
+            setSpotlightHiddenByUser(false);
+            renderFeaturedSpotlight();
+        });
+    }
+}
+
+/* --- 12.2 ÉTAGÈRE « MES CARNETS » (COLLECTIONS) --- */
+function renderCollectionsShelf() {
+    const listEl = document.getElementById('collectionsShelfList');
+    if (!listEl) return;
+
+    const smartQuickCount = getCollectionRecipeIdsSet('smart_quick').size;
+    const smartTopCount = getCollectionRecipeIdsSet('smart_top').size;
+
+    const cards = [
+        {
+            id: 'smart_quick',
+            emoji: '⚡',
+            name: 'Soirs pressés',
+            meta: `≤ 25 min • ${smartQuickCount}`,
+            isSmart: true
+        },
+        {
+            id: 'smart_top',
+            emoji: '⭐',
+            name: "Pépites d'Anne",
+            meta: `Favoris & 4★+ • ${smartTopCount}`,
+            isSmart: true
+        },
+        ...carnetMeta.collections.map(col => ({
+            id: col.id,
+            emoji: col.emoji,
+            name: col.name,
+            meta: `${col.recipeIds.length} recette${col.recipeIds.length > 1 ? 's' : ''}`,
+            isSmart: false,
+            raw: col
+        }))
+    ];
+
+    listEl.innerHTML = cards.map(item => {
+        const isActive = activeCollectionId === item.id;
+        return `
+            <div class="collection-card ${isActive ? 'active' : ''} ${item.isSmart ? 'is-smart' : ''}" data-col-id="${escapeHtml(item.id)}" role="button" tabindex="0" aria-pressed="${isActive ? 'true' : 'false'}">
+                <span class="collection-card-emoji" aria-hidden="true">${escapeHtml(item.emoji)}</span>
+                <div class="collection-card-text">
+                    <div class="collection-card-name">${escapeHtml(item.name)}</div>
+                    <div class="collection-card-count">${escapeHtml(item.meta)}</div>
+                </div>
+                ${!item.isSmart ? `<button type="button" class="collection-edit-btn" data-edit-col="${escapeHtml(item.id)}" title="Modifier le carnet ${escapeHtml(item.name)}" aria-label="Modifier le carnet ${escapeHtml(item.name)}"><i class="fa-solid fa-pen"></i></button>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    listEl.querySelectorAll('.collection-card').forEach(cardEl => {
+        const colId = cardEl.dataset.colId;
+        const toggleSelect = () => {
+            activeCollectionId = activeCollectionId === colId ? null : colId;
+            renderRecipes();
+        };
+        cardEl.addEventListener('click', (e) => {
+            if (e.target.closest('.collection-edit-btn')) return;
+            toggleSelect();
+        });
+        cardEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleSelect();
+            }
+        });
+    });
+
+    listEl.querySelectorAll('.collection-edit-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const colId = btn.dataset.editCol;
+            const col = carnetMeta.collections.find(c => c.id === colId);
+            if (col) openCollectionModal(col);
+        });
+    });
+}
+
+function renderCollectionEmojiPicker() {
+    const grid = document.getElementById('collectionEmojiGrid');
+    if (!grid) return;
+    grid.innerHTML = COLLECTION_EMOJIS.map(em => `
+        <button type="button" class="emoji-choice-btn ${em === selectedCollectionEmoji ? 'active' : ''}" data-emoji="${em}" aria-label="Icône ${em}">${em}</button>
+    `).join('');
+    grid.querySelectorAll('.emoji-choice-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            selectedCollectionEmoji = btn.dataset.emoji || '🍽️';
+            grid.querySelectorAll('.emoji-choice-btn').forEach(b => b.classList.toggle('active', b === btn));
+        });
+    });
+}
+
+function renderCollectionRecipesChecklist(selectedIdsSet, filterTerm = '') {
+    const listEl = document.getElementById('collectionRecipesList');
+    if (!listEl) return;
+    const normFilter = normalizeSuggestionToken(filterTerm || '');
+    const sorted = [...currentRecipes].sort((a, b) =>
+        String(a.title || '').localeCompare(String(b.title || ''), 'fr', { sensitivity: 'base' })
+    );
+    const filtered = sorted.filter(r => !normFilter || normalizeSuggestionToken(r.title || '').includes(normFilter));
+
+    if (filtered.length === 0) {
+        listEl.innerHTML = `<p class="collection-empty-note">Aucune recette à afficher.</p>`;
+        return;
+    }
+
+    listEl.innerHTML = filtered.map(r => {
+        const sid = String(r.id);
+        const checked = selectedIdsSet.has(sid);
+        return `
+            <label class="collection-check-row">
+                <input type="checkbox" value="${escapeHtml(sid)}" ${checked ? 'checked' : ''}>
+                <span>${escapeHtml(r.title)}</span>
+            </label>
+        `;
+    }).join('');
+
+    listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.addEventListener('change', () => {
+            if (cb.checked) selectedIdsSet.add(cb.value);
+            else selectedIdsSet.delete(cb.value);
+        });
+    });
+}
+
+let pendingCollectionRecipeSelection = new Set();
+
+function openCollectionModal(col = null) {
+    const modal = document.getElementById('collectionModal');
+    const titleEl = document.getElementById('collectionModalTitle');
+    const nameInput = document.getElementById('collectionNameInput');
+    const deleteBtn = document.getElementById('collectionDeleteBtn');
+    const filterInput = document.getElementById('collectionRecipeFilterInput');
+    if (!modal || !nameInput) return;
+
+    editingCollectionId = col ? col.id : null;
+    selectedCollectionEmoji = col ? col.emoji : '🍽️';
+    pendingCollectionRecipeSelection = new Set(col ? col.recipeIds.map(String) : []);
+
+    if (titleEl) {
+        titleEl.innerHTML = col
+            ? '<i class="fa-solid fa-pen accent-icon"></i> Modifier le carnet'
+            : '<i class="fa-solid fa-book-bookmark accent-icon"></i> Nouveau carnet';
+    }
+    nameInput.value = col ? col.name : '';
+    if (filterInput) filterInput.value = '';
+    if (deleteBtn) deleteBtn.classList.toggle('hidden', !col);
+
+    renderCollectionEmojiPicker();
+    renderCollectionRecipesChecklist(pendingCollectionRecipeSelection, '');
+
+    modal.classList.remove('hidden');
+    syncBodyModalLock();
+    setTimeout(() => nameInput.focus(), 50);
+}
+
+function openAssignCollectionModal(recipe) {
+    const modal = document.getElementById('assignCollectionModal');
+    const recipeTitleEl = document.getElementById('assignCollectionRecipeTitle');
+    const listEl = document.getElementById('assignCollectionList');
+    if (!modal || !listEl || !recipe) return;
+
+    assigningRecipeId = String(recipe.id);
+    if (recipeTitleEl) {
+        recipeTitleEl.innerHTML = `Choisissez les carnets pour <strong>« ${escapeHtml(recipe.title)} »</strong> :`;
+    }
+
+    const renderList = () => {
+        if (carnetMeta.collections.length === 0) {
+            listEl.innerHTML = `<p class="collection-empty-note">Aucun carnet créé pour le moment. Utilisez le champ ci-dessous pour en créer un.</p>`;
+            return;
+        }
+        listEl.innerHTML = carnetMeta.collections.map(col => {
+            const isIn = col.recipeIds.includes(assigningRecipeId);
+            return `
+                <label class="collection-check-row assign-row ${isIn ? 'checked' : ''}">
+                    <input type="checkbox" data-col-id="${escapeHtml(col.id)}" ${isIn ? 'checked' : ''}>
+                    <span class="assign-col-emoji">${escapeHtml(col.emoji)}</span>
+                    <span class="assign-col-name">${escapeHtml(col.name)}</span>
+                    <span class="assign-col-count">${col.recipeIds.length}</span>
+                </label>
+            `;
+        }).join('');
+
+        listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+            cb.addEventListener('change', () => {
+                const colId = cb.dataset.colId;
+                toggleRecipeInCollection(assigningRecipeId, colId);
+                renderList();
+                renderRecipes();
+                if (currentViewingRecipe && String(currentViewingRecipe.id) === assigningRecipeId) {
+                    refreshOpenViewCarnetSection();
+                }
+            });
+        });
+    };
+
+    renderList();
+    modal.classList.remove('hidden');
+    syncBodyModalLock();
+}
+
+function setupCollectionsUI() {
+    const createBtn = document.getElementById('createCollectionBtn');
+    const colModal = document.getElementById('collectionModal');
+    const colCloseBtn = document.getElementById('collectionCloseBtn');
+    const colCancelBtn = document.getElementById('collectionCancelBtn');
+    const colDeleteBtn = document.getElementById('collectionDeleteBtn');
+    const colForm = document.getElementById('collectionForm');
+    const colNameInput = document.getElementById('collectionNameInput');
+    const colFilterInput = document.getElementById('collectionRecipeFilterInput');
+
+    const assignModal = document.getElementById('assignCollectionModal');
+    const assignCloseBtn = document.getElementById('assignCollectionCloseBtn');
+    const assignDoneBtn = document.getElementById('assignCollectionDoneBtn');
+    const quickCreateForm = document.getElementById('quickCreateCollectionForm');
+    const quickNameInput = document.getElementById('quickCollectionNameInput');
+
+    if (createBtn && !createBtn.dataset.bound) {
+        createBtn.dataset.bound = '1';
+        createBtn.addEventListener('click', () => openCollectionModal(null));
+    }
+
+    const closeColModal = () => {
+        if (colModal) colModal.classList.add('hidden');
+        syncBodyModalLock();
+    };
+    if (colCloseBtn) colCloseBtn.addEventListener('click', closeColModal);
+    if (colCancelBtn) colCancelBtn.addEventListener('click', closeColModal);
+
+    if (colFilterInput) {
+        colFilterInput.addEventListener('input', () => {
+            renderCollectionRecipesChecklist(pendingCollectionRecipeSelection, colFilterInput.value);
+        });
+    }
+
+    if (colDeleteBtn) {
+        colDeleteBtn.addEventListener('click', () => {
+            if (!editingCollectionId) return;
+            const col = carnetMeta.collections.find(c => c.id === editingCollectionId);
+            if (!col) return;
+            if (!confirm(`Supprimer le carnet « ${col.name} » ? (Les recettes ne seront pas supprimées.)`)) return;
+            deleteCollection(editingCollectionId);
+            closeColModal();
+            renderRecipes();
+            if (currentViewingRecipe) refreshOpenViewCarnetSection();
+            showToast(`Carnet « ${col.name} » supprimé.`, 'info');
+        });
+    }
+
+    if (colForm && colNameInput) {
+        colForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const name = colNameInput.value.trim();
+            if (!name) {
+                showToast('Veuillez saisir un nom pour le carnet.', 'error');
+                colNameInput.focus();
+                return;
+            }
+            const saved = createOrUpdateCollection({
+                id: editingCollectionId,
+                name,
+                emoji: selectedCollectionEmoji,
+                recipeIds: Array.from(pendingCollectionRecipeSelection)
+            });
+            closeColModal();
+            renderRecipes();
+            if (currentViewingRecipe) refreshOpenViewCarnetSection();
+            if (saved) {
+                showToast(
+                    editingCollectionId
+                        ? `Carnet « ${saved.name} » mis à jour.`
+                        : `Carnet « ${saved.emoji} ${saved.name} » créé !`,
+                    'success'
+                );
+            }
+        });
+    }
+
+    const closeAssignModal = () => {
+        if (assignModal) assignModal.classList.add('hidden');
+        syncBodyModalLock();
+    };
+    if (assignCloseBtn) assignCloseBtn.addEventListener('click', closeAssignModal);
+    if (assignDoneBtn) assignDoneBtn.addEventListener('click', closeAssignModal);
+
+    if (quickCreateForm && quickNameInput) {
+        quickCreateForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const name = quickNameInput.value.trim();
+            if (!name || !assigningRecipeId) return;
+            const created = createOrUpdateCollection({
+                name,
+                emoji: '📌',
+                recipeIds: [assigningRecipeId]
+            });
+            quickNameInput.value = '';
+            if (created) {
+                const recipe = currentRecipes.find(r => String(r.id) === assigningRecipeId);
+                if (recipe) openAssignCollectionModal(recipe);
+                renderRecipes();
+                if (currentViewingRecipe && String(currentViewingRecipe.id) === assigningRecipeId) {
+                    refreshOpenViewCarnetSection();
+                }
+                showToast(`Ajoutée au nouveau carnet « ${created.name} » !`, 'success');
+            }
+        });
+    }
+}
+
+/* --- 12.3 CARNET FAMILIAL D'ANNE DANS LA FICHE RECETTE --- */
+const CARNET_STAR_LABELS = [
+    'Non notée',
+    '1/5 — À retravailler',
+    '2/5 — Moyen',
+    '3/5 — Bon',
+    '4/5 — Très bon !',
+    "5/5 — Validé à l'unanimité !"
+];
+
+function renderCarnetFamilySectionHtml(recipe) {
+    const entry = getRecipeNoteEntry(recipe.id);
+    const cols = getRecipeCollections(recipe.id);
+    const originImages = getRecipeImages(recipe).map(u => normalizeSafeImageUrl(u)).filter(Boolean);
+    const originThumb = originImages.length > 0 ? sanitizeImageUrl(originImages[0]) : '';
+    const resultThumb = entry.resultPhotoUrl ? sanitizeImageUrl(entry.resultPhotoUrl) : '';
+    const lastCookedText = entry.lastCookedAt ? formatFrenchShortDate(entry.lastCookedAt) : '';
+
+    const starsHtml = [1, 2, 3, 4, 5].map(n => `
+        <button type="button" class="carnet-star-btn ${n <= entry.rating ? 'active' : ''}" data-star="${n}" title="Noter ${n}/5" aria-label="Noter ${n} sur 5">
+            ${n <= entry.rating ? '★' : '☆'}
+        </button>
+    `).join('');
+
+    const colChipsHtml = cols.map(c =>
+        `<span class="carnet-col-chip">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</span>`
+    ).join('');
+
+    const noteContentHtml = entry.note && entry.note.trim()
+        ? `<p class="carnet-note-text">${escapeHtml(entry.note.trim()).replace(/\n/g, '<br>')}</p>`
+        : `<p class="carnet-note-placeholder">Aucune astuce notée pour l'instant (ex. « 10 min de moins dans notre four »).</p>`;
+
+    let realizationHtml = '';
+    if (resultThumb) {
+        realizationHtml = `
+            <div class="carnet-realization-duo">
+                ${originThumb ? `
+                    <button type="button" class="carnet-duo-card" data-lightbox-kind="origin" title="Agrandir la fiche ou photo d'origine">
+                        <img src="${originThumb}" alt="Photo ou scan d'origine">
+                        <span>✍️ Fiche d'origine</span>
+                    </button>
+                ` : ''}
+                <button type="button" class="carnet-duo-card is-result" data-lightbox-kind="result" title="Agrandir notre réalisation">
+                    <img src="${resultThumb}" alt="Notre réalisation">
+                    <span>📸 Notre réalisation</span>
+                </button>
+                <div class="carnet-result-actions">
+                    <label class="btn ghost-btn mini-btn carnet-upload-label" title="Remplacer la photo de réalisation">
+                        <i class="fa-solid fa-camera"></i> Changer
+                        <input type="file" accept="image/*" class="hidden-input carnet-result-file-input">
+                    </label>
+                    <button type="button" class="btn ghost-btn btn-danger-ghost mini-btn carnet-remove-result-btn" title="Retirer la photo de réalisation">
+                        <i class="fa-solid fa-trash"></i> Retirer
+                    </button>
+                </div>
+            </div>
+        `;
+    } else {
+        realizationHtml = `
+            <div class="carnet-realization-empty">
+                <label class="btn ghost-btn mini-btn carnet-upload-label">
+                    <i class="fa-solid fa-camera"></i> 📸 Ajouter une photo de notre réalisation
+                    <input type="file" accept="image/*" class="hidden-input carnet-result-file-input">
+                </label>
+            </div>
+        `;
+    }
+
+    return `
+        <section class="carnet-family-section" id="carnetFamilySection">
+            <div class="carnet-family-bar">
+                <div class="carnet-rating-group" aria-label="Note familiale">
+                    <div class="carnet-stars-row">${starsHtml}</div>
+                    <span class="carnet-star-label">${escapeHtml(CARNET_STAR_LABELS[entry.rating] || 'Non notée')}</span>
+                </div>
+
+                <div class="carnet-cooked-group">
+                    <button type="button" class="carnet-cooked-btn ${entry.cookedCount > 0 ? 'has-count' : ''}" id="carnetCookedIncBtn" title="Incrémenter le compteur">
+                        ${entry.cookedCount > 0 ? `✅ Cuisinée <strong>${entry.cookedCount}</strong> fois (+1)` : `🍳 Je l'ai cuisinée !`}
+                    </button>
+                    ${entry.cookedCount > 0 ? `<button type="button" class="carnet-cooked-dec-btn" id="carnetCookedDecBtn" title="Retirer 1" aria-label="Retirer 1 du compteur">−</button>` : ''}
+                    ${lastCookedText ? `<span class="carnet-last-cooked">Dernière fois : ${escapeHtml(lastCookedText)}</span>` : ''}
+                </div>
+            </div>
+
+            <div class="carnet-collections-row">
+                <span class="carnet-col-label"><i class="fa-solid fa-book-bookmark"></i> Carnets :</span>
+                ${colChipsHtml}
+                <button type="button" class="carnet-col-add-btn" id="carnetAssignColBtn">
+                    <i class="fa-solid fa-plus"></i> ${cols.length > 0 ? 'Gérer' : 'Ranger dans un carnet'}
+                </button>
+            </div>
+
+            <div class="carnet-margin-note">
+                <div class="carnet-margin-header">
+                    <span>📌 Astuces &amp; Notes d'Anne</span>
+                    <button type="button" class="carnet-note-edit-btn" id="carnetNoteEditBtn">
+                        <i class="fa-solid fa-pen"></i> ${entry.note && entry.note.trim() ? 'Modifier' : 'Ajouter une astuce'}
+                    </button>
+                </div>
+                <div id="carnetNoteDisplay">${noteContentHtml}</div>
+                <div id="carnetNoteEditor" class="carnet-note-editor hidden">
+                    <textarea id="carnetNoteTextarea" rows="3" maxlength="1500" placeholder="Ex : 10 min de moins dans notre four, ajouter un zeste de citron...">${escapeHtml(entry.note || '')}</textarea>
+                    <div class="carnet-note-editor-actions">
+                        <button type="button" class="btn ghost-btn mini-btn" id="carnetNoteCancelBtn">Annuler</button>
+                        <button type="button" class="btn primary-btn mini-btn" id="carnetNoteSaveBtn">
+                            <i class="fa-solid fa-floppy-disk"></i> Enregistrer
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="carnet-realization-box">
+                ${realizationHtml}
+            </div>
+        </section>
+    `;
+}
+
+function refreshOpenViewCarnetSection() {
+    if (!currentViewingRecipe) return;
+    const contentArea = document.getElementById('viewModalContentArea');
+    const existing = document.getElementById('carnetFamilySection');
+    if (!contentArea || !existing) return;
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = renderCarnetFamilySectionHtml(currentViewingRecipe);
+    const nextSection = wrapper.firstElementChild;
+    if (nextSection) {
+        existing.replaceWith(nextSection);
+        bindCarnetFamilySection(currentViewingRecipe, contentArea);
+    }
+}
+
+function bindCarnetFamilySection(recipe, contentArea) {
+    const section = contentArea.querySelector('#carnetFamilySection');
+    if (!section || !recipe) return;
+
+    section.querySelectorAll('.carnet-star-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const clicked = parseInt(btn.dataset.star, 10) || 0;
+            const current = getRecipeNoteEntry(recipe.id).rating || 0;
+            const next = clicked === current ? 0 : clicked;
+            updateRecipeNoteEntry(recipe.id, { rating: next });
+            refreshOpenViewCarnetSection();
+            renderRecipes();
+            showToast(next > 0 ? `Note enregistrée : ${next}/5 ★` : 'Note retirée.', 'info');
+        });
+    });
+
+    section.querySelector('#carnetCookedIncBtn')?.addEventListener('click', () => {
+        const current = getRecipeNoteEntry(recipe.id).cookedCount || 0;
+        const nextCount = current + 1;
+        updateRecipeNoteEntry(recipe.id, { cookedCount: nextCount, lastCookedAt: getTodayIsoDate() });
+        refreshOpenViewCarnetSection();
+        renderRecipes();
+        showToast(`Bravo ! Cuisinée ${nextCount} fois 🍳`, 'success');
+    });
+
+    section.querySelector('#carnetCookedDecBtn')?.addEventListener('click', () => {
+        const current = getRecipeNoteEntry(recipe.id).cookedCount || 0;
+        if (current <= 0) return;
+        const nextCount = current - 1;
+        updateRecipeNoteEntry(recipe.id, {
+            cookedCount: nextCount,
+            lastCookedAt: nextCount === 0 ? null : getRecipeNoteEntry(recipe.id).lastCookedAt
+        });
+        refreshOpenViewCarnetSection();
+        renderRecipes();
+    });
+
+    section.querySelector('#carnetAssignColBtn')?.addEventListener('click', () => {
+        openAssignCollectionModal(recipe);
+    });
+
+    const editNoteBtn = section.querySelector('#carnetNoteEditBtn');
+    const noteDisplay = section.querySelector('#carnetNoteDisplay');
+    const noteEditor = section.querySelector('#carnetNoteEditor');
+    const noteTextarea = section.querySelector('#carnetNoteTextarea');
+    const noteCancelBtn = section.querySelector('#carnetNoteCancelBtn');
+    const noteSaveBtn = section.querySelector('#carnetNoteSaveBtn');
+
+    if (editNoteBtn && noteDisplay && noteEditor && noteTextarea) {
+        editNoteBtn.addEventListener('click', () => {
+            noteDisplay.classList.add('hidden');
+            noteEditor.classList.remove('hidden');
+            editNoteBtn.classList.add('hidden');
+            noteTextarea.focus();
+        });
+        noteCancelBtn?.addEventListener('click', () => {
+            noteTextarea.value = getRecipeNoteEntry(recipe.id).note || '';
+            noteEditor.classList.add('hidden');
+            noteDisplay.classList.remove('hidden');
+            editNoteBtn.classList.remove('hidden');
+        });
+        noteSaveBtn?.addEventListener('click', () => {
+            const cleanNote = noteTextarea.value.trim();
+            updateRecipeNoteEntry(recipe.id, { note: cleanNote });
+            refreshOpenViewCarnetSection();
+            renderRecipes();
+            showToast(cleanNote ? 'Astuce enregistrée !' : 'Note supprimée.', 'success');
+        });
+    }
+
+    const fileInput = section.querySelector('.carnet-result-file-input');
+    if (fileInput) {
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file || isUploadingResultPhoto) return;
+            isUploadingResultPhoto = true;
+            showToast('Enregistrement de votre photo de réalisation...', 'info');
+            try {
+                const url = await uploadResultPhotoForRecipe(recipe.id, file);
+                if (url) {
+                    updateRecipeNoteEntry(recipe.id, { resultPhotoUrl: url });
+                    refreshOpenViewCarnetSection();
+                    renderRecipes();
+                    showToast('Photo de votre réalisation ajoutée ! 📸', 'success');
+                }
+            } catch (err) {
+                console.error('Erreur upload photo réalisation:', err);
+                showToast('Impossible d\'ajouter la photo pour le moment.', 'error');
+            } finally {
+                isUploadingResultPhoto = false;
+                fileInput.value = '';
+            }
+        });
+    }
+
+    section.querySelector('.carnet-remove-result-btn')?.addEventListener('click', () => {
+        if (!confirm('Retirer la photo de votre réalisation ?')) return;
+        updateRecipeNoteEntry(recipe.id, { resultPhotoUrl: '' });
+        refreshOpenViewCarnetSection();
+        renderRecipes();
+        showToast('Photo de réalisation retirée.', 'info');
+    });
+
+    section.querySelectorAll('.carnet-duo-card').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const originImages = getRecipeImages(recipe).map(u => normalizeSafeImageUrl(u)).filter(Boolean);
+            const resultUrl = normalizeSafeImageUrl(getRecipeNoteEntry(recipe.id).resultPhotoUrl);
+            const gallery = [...originImages];
+            if (resultUrl) gallery.push(resultUrl);
+            if (gallery.length === 0) return;
+            const kind = btn.dataset.lightboxKind;
+            const startIdx = kind === 'result' && resultUrl ? gallery.length - 1 : 0;
+            const caption = kind === 'result' ? `${recipe.title} — Notre réalisation` : recipe.title;
+            openPhotoLightbox(gallery, startIdx, caption);
+        });
+    });
+}
+
+/* --- 12.4 EN-TÊTE COMPACT AU SCROLL --- */
+function setupCompactStickyHeader() {
+    const bar = document.getElementById('compactStickyBar');
+    const brandBtn = document.getElementById('compactBrandBtn');
+    const compactSearch = document.getElementById('compactSearchInput');
+    const mainSearch = document.getElementById('searchInput');
+    const compactScan = document.getElementById('compactScanBtn');
+    const compactAdd = document.getElementById('compactAddBtn');
+    const compactTheme = document.getElementById('compactThemeBtn');
+    if (!bar) return;
+
+    const updateVisibility = () => {
+        const hasModalOpen = document.body.classList.contains('modal-open');
+        const shouldShow = window.scrollY > 240 && !hasModalOpen;
+        bar.classList.toggle('hidden', !shouldShow);
+        bar.setAttribute('aria-hidden', shouldShow ? 'false' : 'true');
+    };
+
+    window.addEventListener('scroll', updateVisibility, { passive: true });
+    updateVisibility();
+
+    if (brandBtn) {
+        brandBtn.addEventListener('click', () => {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+    }
+
+    if (compactSearch && mainSearch) {
+        let timer = null;
+        compactSearch.addEventListener('input', () => {
+            mainSearch.value = compactSearch.value;
+            clearTimeout(timer);
+            timer = setTimeout(() => renderRecipes(), 150);
+        });
+    }
+
+    if (compactScan) {
+        compactScan.addEventListener('click', () => {
+            document.getElementById('openScannerBtn')?.click();
+        });
+    }
+    if (compactAdd) {
+        compactAdd.addEventListener('click', () => {
+            document.getElementById('addRecipeBtn')?.click();
+        });
+    }
+    if (compactTheme) {
+        compactTheme.addEventListener('click', () => {
+            document.getElementById('themeToggleBtn')?.click();
+        });
+    }
 }

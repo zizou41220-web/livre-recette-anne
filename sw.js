@@ -1,11 +1,11 @@
-const CACHE_NAME = 'recettes-anne-v26';
+const CACHE_NAME = 'recettes-anne-v27';
 const CDN_CACHE_NAME = 'recettes-anne-cdn-v1';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
-  './style.css?v=26',
-  './app.js?v=26',
+  './style.css?v=27',
+  './app.js?v=27',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
